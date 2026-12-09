@@ -14,6 +14,10 @@ import {
 } from './codexImageGenHttp.js';
 
 const execFileAsync = promisify(execFile);
+const IS_WIN = process.platform === 'win32';
+const JS_EXT = /\.(?:[cm]?js)$/i;
+const WIN_DIRECT_EXT = /\.(?:exe|com)$/i;
+const WIN_WRAPPER_EXT = /\.(?:cmd|bat)$/i;
 const MISSING = ['ENOENT', 'ENOTDIR'];
 const INACCESSIBLE = [...MISSING, 'EACCES', 'EPERM'];
 const NO_BINARY = '未找到可执行的 Codex CLI。请安装 Codex CLI 或在服务端设置 CODEX_BIN。';
@@ -26,20 +30,85 @@ function errorCode(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | undefined)?.code;
 }
 
+function pathsEqual(a: string, b: string): boolean {
+  return IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function isInsideDirectory(dir: string, target: string): boolean {
+  const rel = path.relative(dir, target);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function windowsNpmCodexCandidates(binDir: string): string[] {
+  const targets: Array<[string, string]> = process.arch === 'arm64'
+    ? [['codex-win32-arm64', 'aarch64-pc-windows-msvc'], ['codex-win32-x64', 'x86_64-pc-windows-msvc']]
+    : [['codex-win32-x64', 'x86_64-pc-windows-msvc'], ['codex-win32-arm64', 'aarch64-pc-windows-msvc']];
+  const out: string[] = [];
+  for (const [pkg, triple] of targets) {
+    out.push(
+      path.join(binDir, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', pkg, 'vendor', triple, 'bin', 'codex.exe'),
+      path.join(binDir, 'node_modules', '@openai', pkg, 'vendor', triple, 'bin', 'codex.exe'),
+      path.join(binDir, 'node_modules', '@openai', 'codex', 'vendor', triple, 'bin', 'codex.exe'),
+    );
+  }
+  out.push(path.join(binDir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js'));
+  return out;
+}
+
+function windowsCodexCandidates(): string[] {
+  const candidates: string[] = [];
+  const envBin = process.env.CODEX_BIN?.trim();
+  if (envBin) {
+    if (WIN_DIRECT_EXT.test(envBin) || JS_EXT.test(envBin)) {
+      candidates.push(envBin);
+    } else if (WIN_WRAPPER_EXT.test(envBin) || !path.extname(envBin)) {
+      const stem = WIN_WRAPPER_EXT.test(envBin) ? envBin.slice(0, -path.extname(envBin).length) : envBin;
+      candidates.push(`${stem}.exe`, ...windowsNpmCodexCandidates(path.dirname(path.resolve(envBin))));
+    }
+  }
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const fallbackDirs = [
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'npm') : '',
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'codex') : '',
+    path.join(os.homedir(), '.local', 'bin'),
+    path.join(os.homedir(), '.cargo', 'bin'),
+    path.join(os.homedir(), '.bun', 'bin'),
+    path.join(os.homedir(), 'scoop', 'shims'),
+  ].filter(Boolean);
+  const dirs = [...new Set([...pathDirs, ...fallbackDirs])];
+  for (const dir of dirs) candidates.push(path.join(dir, 'codex.exe'));
+  for (const dir of dirs) candidates.push(...windowsNpmCodexCandidates(dir));
+  return candidates;
+}
+
+function buildSpawnSpec(binaryPath: string, args: string[]): { command: string; args: string[] } {
+  if (IS_WIN && JS_EXT.test(binaryPath)) {
+    return { command: process.execPath, args: [binaryPath, ...args] };
+  }
+  return { command: binaryPath, args };
+}
+
 export async function resolveCodexBinary(): Promise<string | undefined> {
-  const candidates = [
-    process.env.CODEX_BIN?.trim(),
-    ...(process.env.PATH || '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, 'codex')),
-    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
-    '/opt/homebrew/bin/codex',
-    '/usr/local/bin/codex',
-    path.join(os.homedir(), '.local', 'bin', 'codex'),
-  ];
+  const candidates = IS_WIN
+    ? windowsCodexCandidates()
+    : [
+      process.env.CODEX_BIN?.trim(),
+      ...(process.env.PATH || '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, 'codex')),
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+      '/opt/homebrew/bin/codex',
+      '/usr/local/bin/codex',
+      path.join(os.homedir(), '.local', 'bin', 'codex'),
+    ];
+  const seen = new Set<string>();
   for (const candidate of candidates) {
     if (!candidate) continue;
+    const resolved = path.resolve(candidate);
+    const key = IS_WIN ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (IS_WIN && !WIN_DIRECT_EXT.test(resolved) && !JS_EXT.test(resolved)) continue;
     try {
-      const resolved = path.resolve(candidate);
-      await fs.access(resolved, constants.X_OK);
+      await fs.access(resolved, IS_WIN ? constants.R_OK : constants.X_OK);
       if ((await fs.stat(resolved)).isFile()) return resolved;
     } catch (err) {
       if (!INACCESSIBLE.includes(errorCode(err) ?? '')) throw err;
@@ -77,7 +146,8 @@ export async function inspectCodexCliStatus(): Promise<CodexCliStatus> {
 
   let version: string;
   try {
-    const { stdout } = await execFileAsync(binaryPath, ['--version'], { timeout: 8_000 });
+    const spec = buildSpawnSpec(binaryPath, ['--version']);
+    const { stdout } = await execFileAsync(spec.command, spec.args, { timeout: 8_000, windowsHide: true });
     version = stdout.trim().split('\n')[0];
   } catch (err) {
     if (!(err instanceof Error)) throw err;
@@ -133,8 +203,9 @@ function runCodexExec(
 ): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(codexBin, args, {
-      shell: false, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, CODEX_HOME: home },
+    const spec = buildSpawnSpec(codexBin, args);
+    const child = spawn(spec.command, spec.args, {
+      shell: false, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, CODEX_HOME: home },
     });
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     let failure: Error | undefined;
@@ -143,8 +214,12 @@ function runCodexExec(
     const terminate = (reason: Error) => {
       if (killTimer) return;
       failure = reason;
-      child.kill('SIGTERM');
-      killTimer = setTimeout(() => child.kill('SIGKILL'), 3_000);
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM');
+        killTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        }, 3_000);
+      }
     };
     const abort = () => terminate(new DOMException('已取消 Codex 生图请求。', 'AbortError'));
     const timeout = setTimeout(() => terminate(new Error('Codex CLI 生图超时，请稍后重试。')),
@@ -188,7 +263,7 @@ async function verifiedThreadDirectory(home: string, threadId: string): Promise<
   const realHome = await fs.realpath(home);
   const expected = path.join(realHome, 'generated_images', threadId);
   const actual = await fs.realpath(expected);
-  if (actual !== expected) throw new Error('Codex CLI 的线程输出目录越出了受信任的 generated_images 路径。');
+  if (!pathsEqual(actual, expected)) throw new Error('Codex CLI 的线程输出目录越出了受信任的 generated_images 路径。');
   return actual;
 }
 
@@ -201,7 +276,7 @@ async function readLatestImage(threadDir: string): Promise<string> {
       if (MISSING.includes(errorCode(err) ?? '')) return null; // dangling symlink
       throw err;
     });
-    if (!file?.startsWith(threadDir + path.sep)) continue;
+    if (!file || !isInsideDirectory(threadDir, file)) continue;
     const info = await fs.stat(file);
     if (info.isFile() && info.size > 0 && (!latest || info.mtimeMs > latest.mtimeMs)) {
       latest = { file, mimeType, mtimeMs: info.mtimeMs };
@@ -215,7 +290,7 @@ async function readLatestImage(threadDir: string): Promise<string> {
 
 async function removeTemporaryDirectory(dir: string): Promise<void> {
   try {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   } catch (err) {
     console.warn('[codex-imagegen] 临时目录清理失败：', errorCode(err) ?? 'rm error');
   }
@@ -298,7 +373,8 @@ export async function testCodexCliConnection(cliModel?: string): Promise<ImageGe
   let message = status.reason ?? '本机 Codex CLI 与 OAuth 凭据已就绪（未消耗生图额度）。';
   if (status.ready && status.binaryPath) {
     try {
-      const { stdout } = await execFileAsync(status.binaryPath, ['features', 'list', '-c', 'features.image_generation=true'], { timeout: 800 });
+      const spec = buildSpawnSpec(status.binaryPath, ['features', 'list', '-c', 'features.image_generation=true']);
+      const { stdout } = await execFileAsync(spec.command, spec.args, { timeout: 5_000, windowsHide: true });
       ok = /^image_generation\s+\S+\s+true\s*$/m.test(stdout);
       if (!ok) message = '此 Codex CLI 未报告 image_generation 可用，请升级 Codex CLI 或改用 HTTP 模式。';
     } catch (err) {

@@ -378,7 +378,14 @@ export function createApp() {
   return app;
 }
 
-if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename)) {
+const isEntryPoint = (() => {
+  if (!process.argv[1] || !fs.existsSync(process.argv[1])) return false;
+  const entry = fs.realpathSync(process.argv[1]);
+  const self = fs.realpathSync(__filename);
+  return process.platform === 'win32' ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+})();
+
+if (isEntryPoint) {
   const port = parsePortArg();
   const host = process.env.HOST?.trim() || '127.0.0.1';
   createApp().listen(port, host, () => {

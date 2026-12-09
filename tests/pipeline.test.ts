@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
-import { runCodexCliImageGen } from '../server/codexImageGenCli.js';
+import { resolveCodexBinary, runCodexCliImageGen } from '../server/codexImageGenCli.js';
 import { isLoopbackAddress } from '../server/codexImageGen.js';
 import {
   assertTransparentPngBytes, generateCharacterViaHttp, isolateCharacterBackgroundViaHttp,
@@ -61,14 +61,14 @@ function withEnv(t: TestContext, values: Record<string, string | undefined>) {
 
 async function fakeCodex(t: TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'koma-pipeline-test-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const home = path.join(root, 'codex-home');
   const images = path.join(home, 'generated_images');
   const records = path.join(root, 'records');
   await Promise.all([fs.mkdir(images, { recursive: true }), fs.mkdir(records)]);
   await fs.writeFile(path.join(home, 'auth.json'), '{}');
   await fs.writeFile(path.join(root, 'outside.png'), RGBA);
-  const bin = path.join(root, 'codex');
+  const bin = path.join(root, process.platform === 'win32' ? 'codex.cjs' : 'codex');
   await fs.writeFile(bin, `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
@@ -192,8 +192,14 @@ test('CLI stdin, argument safety, output selection and process lifetime', async 
       await assert.rejects(runCodexCliImageGen({ prompt: 'over limit' }), { statusCode: 429 });
       controller.abort();
       await rejected;
-      assert.equal(await fs.readFile(path.join(fake.root, `terminated-${call.threadId}`), 'utf8'), 'SIGTERM');
-      assert.throws(() => process.kill(call.pid, 0), { code: 'ESRCH' });
+      if (process.platform !== 'win32') {
+        assert.equal(await fs.readFile(path.join(fake.root, `terminated-${call.threadId}`), 'utf8'), 'SIGTERM');
+      }
+      await until(async () => {
+        try { process.kill(call.pid, 0); return undefined; } catch (err) {
+          return (err as NodeJS.ErrnoException).code === 'ESRCH' ? true : undefined;
+        }
+      });
       await fake.assertClean(call);
       assert.equal(await runCodexCliImageGen({ prompt: 'slot released' }), IMAGE);
     } finally {
@@ -500,7 +506,15 @@ test('Express routes strictly separate codex-imagegen and Nano Banana 3', async 
       const call = await until(async () => (await fake.calls()).find(({ prompt }) => prompt.includes('wait fixture express')));
       controller.abort();
       await rejected;
-      await until(async () => (await fs.readdir(fake.root)).includes(`terminated-${call.threadId}`) ? true : undefined);
+      if (process.platform !== 'win32') {
+        await until(async () => (await fs.readdir(fake.root)).includes(`terminated-${call.threadId}`) ? true : undefined);
+      } else {
+        await until(async () => {
+          try { process.kill(call.pid, 0); return undefined; } catch (err) {
+            return (err as NodeJS.ErrnoException).code === 'ESRCH' ? true : undefined;
+          }
+        });
+      }
       await until(async () => (await fs.readdir(path.join(fake.home, 'generated_images'))).includes(call.threadId) ? undefined : true);
       await fake.assertClean(call);
     } finally {
@@ -721,3 +735,25 @@ test('imagegen connection test uses server defaults until a profile is saved or 
     ['http', 'saved-model'], ['http', 'draft-model'],
   ]);
 });
+
+if (process.platform === 'win32') {
+  test('Windows binary discovery skips POSIX shims and unwraps npm .cmd wrappers to native codex.exe', async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'koma-win-resolve-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+    const npmBin = path.join(root, 'npm');
+    const [pkg, triple] = process.arch === 'arm64'
+      ? ['codex-win32-arm64', 'aarch64-pc-windows-msvc']
+      : ['codex-win32-x64', 'x86_64-pc-windows-msvc'];
+    const nativeExe = path.join(npmBin, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', pkg, 'vendor', triple, 'bin', 'codex.exe');
+    await fs.mkdir(path.dirname(nativeExe), { recursive: true });
+    await fs.writeFile(path.join(npmBin, 'codex'), '#!/bin/sh\necho posix-shim\n');
+    await fs.writeFile(path.join(npmBin, 'codex.cmd'), '@echo off\r\n');
+    await fs.writeFile(nativeExe, 'MZ');
+
+    withEnv(t, { CODEX_BIN: undefined, PATH: npmBin, APPDATA: root, LOCALAPPDATA: root });
+    assert.equal((await resolveCodexBinary())?.toLowerCase(), nativeExe.toLowerCase());
+
+    withEnv(t, { CODEX_BIN: path.join(npmBin, 'codex.cmd'), PATH: '' });
+    assert.equal((await resolveCodexBinary())?.toLowerCase(), nativeExe.toLowerCase());
+  });
+}
