@@ -588,6 +588,15 @@ export class Live2DWebGLRenderer {
     const bounceY = phys.bounce.offsetY * 0.042;
     const bounceSquash = 1.0 + phys.bounce.offsetY * 0.032;
 
+    // Scale 2.5D head perspective shifts proportionally to actual face size!
+    // Bust-up art has faceRadius.rx ~= 0.15 (scale = 1.0); full-body art has rx ~= 0.055 (scale ~= 0.37),
+    // preventing the head from sliding off a smaller full-body neck!
+    const headScale = Math.max(0.28, Math.min(1.25, lm.faceRadius.rx / 0.15));
+
+    // Neck-spline follow parameters so the upper neck of `body` bends smoothly with head movement
+    const neckRadiusX = Math.max(0.035, lm.faceRadius.rx * 1.15);
+    const neckRadiusY = Math.max(0.04, lm.faceRadius.ry * 0.95);
+
     for (let i = 0; i < count; i++) {
       const ux = base[i * 2];
       const uy = base[i * 2 + 1];
@@ -619,13 +628,13 @@ export class Live2DWebGLRenderer {
         const isLeft = ux < lm.headCenter.x;
         const openVal = isLeft ? p.eyeLOpen : p.eyeROpen;
         alphaMul = 1.0 - smoothstep(0.06, 0.34, openVal);
-        y += (1.0 - openVal) * 0.003;
+        y += (1.0 - openVal) * 0.003 * headScale;
       } else if (part.role === 'eyebrows') {
         const isLeft = ux < lm.headCenter.x;
         const browCenter = isLeft ? lm.leftBrow : lm.rightBrow;
         const localX = ux - browCenter.x;
         // Lift/lower brows + furrow inward on negative browY (Tsun) or soften on positive (Surprised/Shy)
-        y -= p.browY * 0.014;
+        y -= p.browY * 0.014 * headScale;
         const tiltSlope = p.browY * 0.18 * (isLeft ? -1 : 1);
         y += localX * tiltSlope;
       } else if (part.role === 'mouth_open') {
@@ -635,7 +644,7 @@ export class Live2DWebGLRenderer {
         x = lm.mouth.x + (x - lm.mouth.x) * scaleX;
         y = my + (y - my) * scaleY;
       } else if (part.role === 'mouth') {
-        y += p.mouthOpenY * 0.005;
+        y += p.mouthOpenY * 0.005 * headScale;
       }
 
       // 2) Hair spring-damper pendulum bend (quadratic bend below pivot root)
@@ -644,29 +653,33 @@ export class Live2DWebGLRenderer {
         const span = Math.max(0.24, 0.85 - part.pivot.y);
         const tLen = Math.min(1.25, dyRoot / span);
         const bend = tLen * tLen;
+        const swayScale = 0.45 + 0.55 * headScale;
         const windRipple =
           p.wind > 0.05
             ? Math.sin(phys.windPhase * 1.9 + y * 9.0 + (part.role === 'twin_tail_r' ? 1.1 : 0)) *
-              0.005 *
+              0.0045 *
               p.wind *
-              bend
+              bend *
+              swayScale
             : 0;
-        x += (hairAngle * 0.115 * bend + windRipple) * part.physicsWeight;
-        y -= Math.abs(hairAngle) * 0.02 * bend * part.physicsWeight;
+        x += (hairAngle * 0.095 * bend * swayScale + windRipple) * part.physicsWeight;
+        y -= Math.abs(hairAngle) * 0.016 * bend * swayScale * part.physicsWeight;
       }
 
-      // 3) 2.5D Head Perspective Warp + Head Roll around headPivot
+      // 3) 2.5D Head Perspective Warp + Head Roll around headPivot (head-size proportional!)
       if (headBlend > 0.001) {
         const hx = x - lm.headCenter.x;
         const hy = y - lm.headCenter.y;
 
-        // 2.5D Parallax depth shift (foreground moves with yaw/pitch, background moves opposite!)
-        const depthShiftX = ax * (0.044 * part.depth + 0.016) * headBlend;
-        const depthShiftY = -ay * (0.036 * part.depth + 0.012) * headBlend;
+        // Keep head_base anchored cleanly over the neck pivot while foreground features & back hair parallax around it
+        const baseTransX = part.role === 'head_base' ? 0.006 : 0.013;
+        const baseTransY = part.role === 'head_base' ? 0.005 : 0.010;
+        const depthShiftX = ax * (0.042 * part.depth + baseTransX) * headScale * headBlend;
+        const depthShiftY = -ay * (0.032 * part.depth + baseTransY) * headScale * headBlend;
 
         // Subtle spherical foreshortening across head width & pitch curvature
-        const foreshortenX = -ax * Math.abs(hx) * 0.12 * headBlend + ax * hy * 0.04 * headBlend;
-        const curveY = -ax * hx * 0.13 * headBlend + ay * Math.abs(hx) * 0.08 * headBlend;
+        const foreshortenX = -ax * Math.abs(hx) * 0.11 * headBlend + ax * hy * 0.035 * headBlend;
+        const curveY = -ax * hx * 0.12 * headBlend + ay * Math.abs(hx) * 0.07 * headBlend;
 
         x += depthShiftX + foreshortenX;
         y += depthShiftY + curveY;
@@ -678,12 +691,23 @@ export class Live2DWebGLRenderer {
         y = lm.headPivot.y + rx * sinH + ry * cosH;
       }
 
-      // 4) Body Breathing, Bust Physics & Torso Sway
-      const torsoWeight = smoothstep(lm.headPivot.y - 0.06, lm.headPivot.y + 0.14, uy);
+      // 4) Body Breathing, Bust Physics, Soft Neck-Spline Follow & Torso Sway
+      const torsoWeight = smoothstep(lm.headPivot.y - 0.04, lm.headPivot.y + 0.12, uy);
       if (part.role === 'body') {
+        // Soft neck-spline deformer: upper neck/chin-plug vertices of `body` gently follow head pitch/yaw
+        // so the neck stays seamlessly attached even when looking far up, down, or sideways!
+        const ndx = (ux - lm.headPivot.x) / neckRadiusX;
+        const ndy = (uy - (lm.headPivot.y - neckRadiusY * 0.15)) / neckRadiusY;
+        const nDist2 = ndx * ndx + ndy * ndy;
+        if (nDist2 < 2.6 && uy < lm.headPivot.y + neckRadiusY * 0.65) {
+          const neckInf = Math.exp(-nDist2 * 1.35) * smoothstep(lm.headPivot.y + neckRadiusY * 0.6, lm.headPivot.y - neckRadiusY * 0.35, uy);
+          x += ax * 0.009 * headScale * neckInf;
+          y -= ay * 0.007 * headScale * neckInf;
+        }
+
         // Bust secondary spring deformer (localized Gaussian around bustCenter)
-        const bx = (ux - lm.bustCenter.x) / Math.max(0.08, lm.bustCenter.w * 0.65);
-        const by = (uy - lm.bustCenter.y) / Math.max(0.08, lm.bustCenter.h * 0.65);
+        const bx = (ux - lm.bustCenter.x) / Math.max(0.06, lm.bustCenter.w * 0.65);
+        const by = (uy - lm.bustCenter.y) / Math.max(0.06, lm.bustCenter.h * 0.65);
         const bDist2 = bx * bx + by * by;
         if (bDist2 < 2.8) {
           const bInf = Math.exp(-bDist2 * 1.45);
@@ -749,9 +773,10 @@ export class Live2DWebGLRenderer {
     gl.vertexAttribPointer(this.locAlpha, 1, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.blushIdxBuf);
 
+    const headScale = Math.max(0.28, Math.min(1.25, lm.faceRadius.rx / 0.15));
     for (const c of cheeks) {
-      let cx = c.x + ax * 0.028;
-      let cy = c.y - ay * 0.022;
+      let cx = c.x + ax * 0.024 * headScale;
+      let cy = c.y - ay * 0.018 * headScale;
       const dxH = cx - lm.headPivot.x;
       const dyH = cy - lm.headPivot.y;
       cx = lm.headPivot.x + dxH * cosH - dyH * sinH;

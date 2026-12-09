@@ -1063,7 +1063,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 16,
       meshRows: 16,
       getPivot: (l) => l.headPivot,
-      prompt: `Extract ONLY the neck, choker/collar, shoulders, outfit, arms, and torso for Live2D body rigging. Remove the head, face, and all floating hair strands, cleanly inpainting the neck top and shoulder/collar fabric underneath where hair overlapped. ${ALIGNMENT_GUARD}`,
+      prompt: `Extract ONLY the neck, choker/collar, shoulders, outfit, arms, and body for Live2D rigging. Remove the head, face, and all hair strands. LIVE2D NECK-PLUG REQUIREMENT: Extend the neck cylinder cleanly upward by ~25% into the hidden jaw area with a smooth rounded skin top (shaded like a Live2D neck joint) and cleanly inpaint shoulder/collar fabric underneath where hair overlapped, so the head can tilt and nod ±30° without ever revealing a neck gap. ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'head_base',
@@ -1076,7 +1076,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 16,
       meshRows: 16,
       getPivot: (l) => l.headPivot,
-      prompt: `Extract ONLY the clean head base and skin silhouette (face contour, chin, forehead, ears, subtle nose dot and cheek shading) for Live2D facial rigging. Remove the front bangs, eyes, eyebrows, mouth, body, and back hair — smoothly inpaint clean matching skin tone across the forehead, eye sockets, and mouth area so separate eye/mouth/bangs layers can animate cleanly on top. ${ALIGNMENT_GUARD}`,
+      prompt: `Extract ONLY the clean head and face skin silhouette (jawline, chin, forehead, ears, subtle nose dot and cheek blush) for Live2D facial rigging. LIVE2D JAWLINE REQUIREMENT: Cut cleanly along the bottom chin/jawline and COMPLETELY REMOVE the neck below the chin (the neck belongs strictly to the separate body layer, avoiding double-neck shearing when rotating). Also remove front bangs, eyes, eyebrows, mouth, body, and back hair, smoothly inpainting clean matching skin tone across the forehead, eye sockets, and mouth area. ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'eye_l',
