@@ -108,7 +108,6 @@ export default function App() {
     background: 'paper',
   });
   const [idleActLabel, setIdleActLabel] = useState<string | null>(null);
-  const [manualEditTimestamp, setManualEditTimestamp] = useState<number>(0);
 
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -130,6 +129,13 @@ export default function App() {
   const importInputRef = useRef<HTMLInputElement>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
+  const lastUserActivityAtRef = useRef<number>(0);
+  const lastPointerXYRef = useRef({ x: -9999, y: -9999 });
+  const autoSelectedExprRef = useRef<boolean>(false);
+  const lastAutoComboRef = useRef<{ expr: ExpressionId | null; motion: MotionId | null }>({
+    expr: null,
+    motion: null,
+  });
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -211,12 +217,8 @@ export default function App() {
     refreshHealth();
   }, [refreshHealth]);
 
-  const handleParamChange = useCallback(<K extends keyof RigParams>(key: K, value: RigParams[K]) => {
-    setManualEditTimestamp(performance.now());
-    setParams((prev) => ({ ...prev, [key]: value }));
-  }, []);
-
-  const handleExpressionClick = useCallback((exprId: ExpressionId) => {
+  const applyExpressionPreset = useCallback((exprId: ExpressionId, isAuto = false) => {
+    autoSelectedExprRef.current = isAuto;
     setActiveExpression(exprId);
     const preset = EXPRESSION_PRESETS.find((e) => e.id === exprId);
     if (!preset) return;
@@ -231,14 +233,34 @@ export default function App() {
     }));
   }, []);
 
+  const handleParamChange = useCallback(<K extends keyof RigParams>(key: K, value: RigParams[K]) => {
+    lastUserActivityAtRef.current = performance.now() + 3000;
+    autoSelectedExprRef.current = false;
+    setIdleActLabel(null);
+    setParams((prev) => ({ ...prev, [key]: value }));
+  }, []);
+
+  const handleExpressionClick = useCallback(
+    (exprId: ExpressionId) => {
+      lastUserActivityAtRef.current = performance.now() + 2500;
+      setIdleActLabel(null);
+      applyExpressionPreset(exprId, false);
+    },
+    [applyExpressionPreset]
+  );
+
   const handleMotionClick = useCallback((motionId: MotionId) => {
+    lastUserActivityAtRef.current = performance.now() + 2000;
+    setIdleActLabel(null);
     setActiveMotion({ id: motionId, startedAt: performance.now() });
   }, []);
 
   const handleResetParams = useCallback(() => {
+    lastUserActivityAtRef.current = performance.now() + 2000;
+    autoSelectedExprRef.current = false;
+    setIdleActLabel(null);
     setActiveExpression('normal');
     setActiveMotion(null);
-    setManualEditTimestamp(0);
     setParams({ ...DEFAULT_RIG_PARAMS });
     showToast('所有骨骼参数已归零');
   }, [showToast]);
@@ -254,10 +276,140 @@ export default function App() {
         | 'showMesh'
         | 'editLandmarks'
     ) => {
-      setSettings((s) => ({ ...s, [key]: !s[key] }));
+      setSettings((s) => {
+        const nextVal = !s[key];
+        if (key === 'autoIdle' && !nextVal) {
+          setIdleActLabel(null);
+          if (autoSelectedExprRef.current) {
+            autoSelectedExprRef.current = false;
+            setActiveExpression('normal');
+            setActiveMotion(null);
+            setParams({ ...DEFAULT_RIG_PARAMS });
+          }
+        }
+        return { ...s, [key]: nextVal };
+      });
     },
     []
   );
+
+  // Track global pointer/keyboard activity so random Expression × Motion rotation runs
+  // whenever the user's mouse has been still for a moment, and yields immediately when they move!
+  useEffect(() => {
+    const onUserMove = (e: PointerEvent) => {
+      const dist = Math.hypot(
+        e.clientX - lastPointerXYRef.current.x,
+        e.clientY - lastPointerXYRef.current.y
+      );
+      if (dist < 3) return;
+      lastPointerXYRef.current = { x: e.clientX, y: e.clientY };
+      lastUserActivityAtRef.current = performance.now();
+      if (autoSelectedExprRef.current) {
+        applyExpressionPreset('normal', false);
+        setIdleActLabel(null);
+      }
+    };
+    const onUserAction = () => {
+      lastUserActivityAtRef.current = performance.now();
+    };
+    window.addEventListener('pointermove', onUserMove, { passive: true });
+    window.addEventListener('pointerdown', onUserAction, { passive: true });
+    window.addEventListener('wheel', onUserAction, { passive: true });
+    window.addEventListener('keydown', onUserAction, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onUserMove);
+      window.removeEventListener('pointerdown', onUserAction);
+      window.removeEventListener('wheel', onUserAction);
+      window.removeEventListener('keydown', onUserAction);
+    };
+  }, [applyExpressionPreset]);
+
+  // Random Dock Expression × Motion Auto-Rotator (800ms–2000ms random interval after mouse stillness)
+  useEffect(() => {
+    const canAutoPlay =
+      settings.autoIdle &&
+      !settings.editLandmarks &&
+      !creatorOpen &&
+      !settingsOpen &&
+      !historyOpen;
+
+    if (!canAutoPlay) {
+      setIdleActLabel(null);
+      return;
+    }
+
+    // Wait until any currently playing motion finishes before scheduling the next random combo
+    if (activeMotion !== null) return;
+
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const MOUSE_IDLE_THRESHOLD_MS = 1800;
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        const now = performance.now();
+        const idleFor =
+          lastUserActivityAtRef.current === 0
+            ? MOUSE_IDLE_THRESHOLD_MS
+            : now - lastUserActivityAtRef.current;
+
+        if (idleFor < MOUSE_IDLE_THRESHOLD_MS) {
+          scheduleNext(Math.max(300, MOUSE_IDLE_THRESHOLD_MS - idleFor + 150));
+          return;
+        }
+
+        const prevMotion = lastAutoComboRef.current.motion;
+        const prevExpr = lastAutoComboRef.current.expr;
+
+        const exprCandidates = EXPRESSION_PRESETS.filter((e) => e.id !== prevExpr);
+        const pickedExpr =
+          exprCandidates[Math.floor(Math.random() * exprCandidates.length)] ||
+          EXPRESSION_PRESETS[0];
+
+        // Avoid awkward combos like sleeping while jumping/talking
+        const allowedMotions = MOTION_PRESETS.filter((m) => {
+          if (m.id === prevMotion) return false;
+          if (pickedExpr.id === 'sleepy' && (m.id === 'bounce' || m.id === 'talk')) return false;
+          return true;
+        });
+        const pickedMotion =
+          allowedMotions[Math.floor(Math.random() * allowedMotions.length)] ||
+          MOTION_PRESETS[0];
+
+        lastAutoComboRef.current = { expr: pickedExpr.id, motion: pickedMotion.id };
+        applyExpressionPreset(pickedExpr.id, true);
+        setActiveMotion({ id: pickedMotion.id, startedAt: performance.now() });
+        setIdleActLabel(`${pickedExpr.label} · ${pickedMotion.label}`);
+      }, delayMs);
+    };
+
+    const randomGapMs = Math.round(800 + Math.random() * 1200);
+    const now = performance.now();
+    const waitForMouseIdle =
+      lastUserActivityAtRef.current === 0
+        ? 0
+        : Math.max(0, MOUSE_IDLE_THRESHOLD_MS - (now - lastUserActivityAtRef.current));
+
+    scheduleNext(waitForMouseIdle + randomGapMs);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [
+    settings.autoIdle,
+    settings.editLandmarks,
+    creatorOpen,
+    settingsOpen,
+    historyOpen,
+    activeMotion,
+    applyExpressionPreset,
+  ]);
 
   const handleTogglePartVisible = useCallback(
     (partId: string) => {
@@ -1012,14 +1164,11 @@ export default function App() {
             model={model}
             manualParams={params}
             settings={settings}
-            activeExpression={activeExpression}
             activeMotion={activeMotion}
-            manualEditTimestamp={manualEditTimestamp}
             highlightedPartId={highlightedPartId}
             resetCameraTrigger={resetCameraTrigger}
             onFpsUpdate={setFps}
             onEffectiveParamsSample={setLiveParams}
-            onIdleActChange={setIdleActLabel}
             onLandmarksChange={handleLandmarksChange}
             onMotionComplete={() => setActiveMotion(null)}
           />

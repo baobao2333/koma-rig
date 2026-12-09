@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import type {
   AvatarLandmarks,
   AvatarModel,
-  ExpressionId,
   MocapFrame,
   MotionId,
   RigParams,
@@ -15,21 +14,18 @@ import {
   stepPhysics,
   triggerBounceImpulse,
 } from '../engine/physics';
-import { createIdleDirector, stepIdleDirector } from '../engine/idleChoreographer';
+import { evaluateOrganicIdle } from '../engine/idleChoreographer';
 import { MOTION_PRESETS } from '../engine/presets';
 
 interface Live2DStageProps {
   model: AvatarModel;
   manualParams: RigParams;
   settings: ViewerSettings;
-  activeExpression?: ExpressionId;
   activeMotion: { id: MotionId; startedAt: number } | null;
-  manualEditTimestamp?: number;
   highlightedPartId: string | null;
   resetCameraTrigger: number;
   onFpsUpdate: (fps: number) => void;
   onEffectiveParamsSample?: (params: RigParams) => void;
-  onIdleActChange?: (label: string | null) => void;
   onLandmarksChange: (next: AvatarLandmarks) => void;
   onMotionComplete: () => void;
 }
@@ -69,14 +65,11 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
   model,
   manualParams,
   settings,
-  activeExpression = 'normal',
   activeMotion,
-  manualEditTimestamp = 0,
   highlightedPartId,
   resetCameraTrigger,
   onFpsUpdate,
   onEffectiveParamsSample,
-  onIdleActChange,
   onLandmarksChange,
   onMotionComplete,
 }) => {
@@ -95,25 +88,19 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
   manualParamsRef.current = manualParams;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const activeExpressionRef = useRef(activeExpression);
-  activeExpressionRef.current = activeExpression;
   const activeMotionRef = useRef(activeMotion);
   activeMotionRef.current = activeMotion;
-  const manualEditTimestampRef = useRef(manualEditTimestamp);
-  manualEditTimestampRef.current = manualEditTimestamp;
-  const onIdleActChangeRef = useRef(onIdleActChange);
-  onIdleActChangeRef.current = onIdleActChange;
   const highlightedPartRef = useRef(highlightedPartId);
   highlightedPartRef.current = highlightedPartId;
 
   const physicsRef = useRef(createInitialPhysicsState());
-  const idleDirectorRef = useRef(createIdleDirector(performance.now()));
-  const lastReportedIdleLabelRef = useRef<string | null>(null);
+  const idleMicroWeightRef = useRef(1);
   const smoothParamsRef = useRef<RigParams>({ ...manualParams });
   const externalMocapRef = useRef<{ frame: MocapFrame; receivedAt: number } | null>(null);
 
-  // Pointer tracking state
-  const pointerTargetRef = useRef({ active: false, nx: 0, ny: 0 });
+  // Pointer tracking state (auto-releases after ~1.8s of mouse stillness so idle playback resumes!)
+  const pointerTargetRef = useRef({ active: false, nx: 0, ny: 0, lastMovedAt: 0 });
+  const lastClientPosRef = useRef({ x: -9999, y: -9999 });
   const dragStateRef = useRef<{
     mode: 'none' | 'look' | 'pan';
     startX: number;
@@ -210,8 +197,12 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         target.breath = Math.min(1, Math.max(0, base.breath + breathWave * 0.65));
       }
 
-      // 2) Cursor / Drag Follow (Circular Soft-Clamp + Gaze-First Atelier hierarchy)
-      const pointerTracking = Boolean(s.dragFollow && !s.editLandmarks && pointerTargetRef.current.active);
+      // 2) Cursor / Drag Follow (Circular Soft-Clamp; auto-yields after 1.8s of mouse stillness!)
+      const isDraggingLook = dragStateRef.current.mode === 'look';
+      const pointerFresh =
+        pointerTargetRef.current.active &&
+        (isDraggingLook || now - pointerTargetRef.current.lastMovedAt < 1800);
+      const pointerTracking = Boolean(s.dragFollow && !s.editLandmarks && pointerFresh);
       if (pointerTracking) {
         const { nx, ny } = pointerTargetRef.current;
         const r = Math.hypot(nx, ny);
@@ -227,20 +218,21 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         target.bodyAngleZ = Math.max(-10, Math.min(10, base.bodyAngleZ + mx * 2.0));
       }
 
-      // 2.5) Autonomous Living Idle Choreography (organic sway + rotating expressions & motions)
-      const idleRes = stepIdleDirector(idleDirectorRef.current, target, now, dt, {
-        enabled: s.autoIdle && !s.editLandmarks,
-        pointerActive: pointerTracking,
-        manualMotionActive: Boolean(activeMotionRef.current),
-        manualExpressionActive: activeExpressionRef.current !== 'normal',
-        manualSliderCooldownUntil: manualEditTimestampRef.current + 6000,
-      });
-      if (idleRes.triggerBounceStrength !== null) {
-        triggerBounceImpulse(physicsRef.current, idleRes.triggerBounceStrength);
-      }
-      if (idleRes.activeLabel !== lastReportedIdleLabelRef.current) {
-        lastReportedIdleLabelRef.current = idleRes.activeLabel;
-        onIdleActChangeRef.current?.(idleRes.activeLabel);
+      // 2.5) Subtle continuous organic sway between dock combos so the character always feels alive
+      const desiredMicro = s.autoIdle && !s.editLandmarks && !pointerTracking ? 1 : 0;
+      const microRate = desiredMicro < idleMicroWeightRef.current ? 10 : 4;
+      idleMicroWeightRef.current +=
+        (desiredMicro - idleMicroWeightRef.current) * (1 - Math.exp(-microRate * dt));
+      if (idleMicroWeightRef.current > 0.005) {
+        const micro = evaluateOrganicIdle(now * 0.001);
+        const mw = idleMicroWeightRef.current * (activeMotionRef.current ? 0.35 : 0.65);
+        if (micro.angleX !== undefined) target.angleX = Math.max(-30, Math.min(30, target.angleX + micro.angleX * mw));
+        if (micro.angleY !== undefined) target.angleY = Math.max(-30, Math.min(30, target.angleY + micro.angleY * mw));
+        if (micro.angleZ !== undefined) target.angleZ = Math.max(-30, Math.min(30, target.angleZ + micro.angleZ * mw));
+        if (micro.bodyAngleX !== undefined) target.bodyAngleX = Math.max(-10, Math.min(10, target.bodyAngleX + micro.bodyAngleX * mw));
+        if (micro.bodyAngleZ !== undefined) target.bodyAngleZ = Math.max(-10, Math.min(10, target.bodyAngleZ + micro.bodyAngleZ * mw));
+        if (micro.eyeBallX !== undefined) target.eyeBallX = Math.max(-1, Math.min(1, target.eyeBallX + micro.eyeBallX * mw));
+        if (micro.eyeBallY !== undefined) target.eyeBallY = Math.max(-1, Math.min(1, target.eyeBallY + micro.eyeBallY * mw));
       }
 
       // 3) Procedural Motion Override
@@ -390,9 +382,12 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
     };
   };
 
-  const updatePointerLook = (clientX: number, clientY: number) => {
+  const updatePointerLook = (clientX: number, clientY: number, forceActivate = false) => {
     const el = containerRef.current;
     if (!el) return;
+    const dist = Math.hypot(clientX - lastClientPosRef.current.x, clientY - lastClientPosRef.current.y);
+    if (!forceActivate && dist < 2.5) return;
+    lastClientPosRef.current = { x: clientX, y: clientY };
     const rect = el.getBoundingClientRect();
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = ((clientY - rect.top) / rect.height) * 2 - 1;
@@ -400,6 +395,7 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       active: true,
       nx: Math.max(-1.8, Math.min(1.8, nx * 1.2)),
       ny: Math.max(-1.8, Math.min(1.8, ny * 1.2)),
+      lastMovedAt: performance.now(),
     };
   };
 
@@ -424,7 +420,7 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         origPanX: camera.panX,
         origPanY: camera.panY,
       };
-      updatePointerLook(e.clientX, e.clientY);
+      updatePointerLook(e.clientX, e.clientY, true);
     }
   };
 
@@ -467,9 +463,9 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       if (Math.hypot(e.clientX - ds.startX, e.clientY - ds.startY) > 6) {
         ds.moved = true;
       }
-      updatePointerLook(e.clientX, e.clientY);
+      updatePointerLook(e.clientX, e.clientY, true);
     } else if (settings.dragFollow && !settings.editLandmarks) {
-      updatePointerLook(e.clientX, e.clientY);
+      updatePointerLook(e.clientX, e.clientY, true);
     }
   };
 
@@ -491,7 +487,7 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
 
   const handlePointerLeave = () => {
     if (dragStateRef.current.mode === 'none') {
-      pointerTargetRef.current = { active: false, nx: 0, ny: 0 };
+      pointerTargetRef.current = { active: false, nx: 0, ny: 0, lastMovedAt: 0 };
     }
   };
 
