@@ -5,7 +5,7 @@
 **AI 2D 插画自动拆件与实时绑骨工作台**  
 *AI-Powered 2D Character Layer Decomposition, Real-Time Rigging & Physics Workbench*
 
-[![Live Demo](https://img.shields.io/badge/Live_Demo-Cloudflare_Workers-F38020?logo=cloudflare&logoColor=white)](https://koma-rig.assyer.workers.dev)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-koma.vibeshell.ai-F38020?logo=cloudflare&logoColor=white)](https://koma.vibeshell.ai)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
@@ -13,7 +13,7 @@
 [![Gemini](https://img.shields.io/badge/Model-Gemini_Nano_Banana_3-4285F4?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](./LICENSE)
 
-**在线体验（Live Demo）**：[https://koma-rig.assyer.workers.dev](https://koma-rig.assyer.workers.dev)
+**在线体验（Live Demo）**：[https://koma.vibeshell.ai](https://koma.vibeshell.ai)
 
 <br />
 
@@ -104,12 +104,12 @@ cp .env.example .env
 按需编辑 `.env`：
 
 ```env
-# 渠道选择：relay（OpenRouter / 兼容 OpenAI 协议中转站）或 google（Google 官方 Gemini API）
+# 渠道选择：relay（VibeShell / 兼容 OpenAI 协议中转站）或 google（Google 官方 Gemini API）
 API_PROVIDER=relay
 
-# 选项 1：第三方中转 / OpenRouter
-API_BASE_URL=https://openrouter.ai/api/v1
-RELAY_API_KEY=your_relay_api_key
+# 选项 1：VibeShell（默认，兼容 OpenAI 协议中转）
+API_BASE_URL=https://vibeshell.ai/v1
+RELAY_API_KEY=your_vibeshell_api_key
 
 # 选项 2：Google 官方 Gemini API (https://aistudio.google.com/apikey)
 GEMINI_API_KEY=your_gemini_api_key
@@ -189,7 +189,7 @@ koma-rig/
 ├── public/presets/sakura/     # 内置 13 层预拆件演示角色素材
 ├── server/
 │   ├── index.ts               # Node.js Express API 服务（本地开发与自托管）
-│   └── nanoBanana.ts          # Gemini 官方 SDK 与 OpenAI/OpenRouter 兼容中转适配层
+│   └── nanoBanana.ts          # Gemini 官方 SDK 与 VibeShell / OpenAI 兼容中转适配层
 ├── worker/
 │   └── index.ts               # Cloudflare Workers 边缘 API 入口（含 SSE 流式拆件）
 ├── wrangler.jsonc             # Cloudflare Workers + Static Assets 部署配置
