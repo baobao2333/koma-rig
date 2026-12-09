@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type {
   AvatarLandmarks,
   AvatarModel,
+  ExpressionId,
   MocapFrame,
   MotionId,
   RigParams,
@@ -14,17 +15,21 @@ import {
   stepPhysics,
   triggerBounceImpulse,
 } from '../engine/physics';
+import { createIdleDirector, stepIdleDirector } from '../engine/idleChoreographer';
 import { MOTION_PRESETS } from '../engine/presets';
 
 interface Live2DStageProps {
   model: AvatarModel;
   manualParams: RigParams;
   settings: ViewerSettings;
+  activeExpression?: ExpressionId;
   activeMotion: { id: MotionId; startedAt: number } | null;
+  manualEditTimestamp?: number;
   highlightedPartId: string | null;
   resetCameraTrigger: number;
   onFpsUpdate: (fps: number) => void;
   onEffectiveParamsSample?: (params: RigParams) => void;
+  onIdleActChange?: (label: string | null) => void;
   onLandmarksChange: (next: AvatarLandmarks) => void;
   onMotionComplete: () => void;
 }
@@ -64,11 +69,14 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
   model,
   manualParams,
   settings,
+  activeExpression = 'normal',
   activeMotion,
+  manualEditTimestamp = 0,
   highlightedPartId,
   resetCameraTrigger,
   onFpsUpdate,
   onEffectiveParamsSample,
+  onIdleActChange,
   onLandmarksChange,
   onMotionComplete,
 }) => {
@@ -87,12 +95,20 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
   manualParamsRef.current = manualParams;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const activeExpressionRef = useRef(activeExpression);
+  activeExpressionRef.current = activeExpression;
   const activeMotionRef = useRef(activeMotion);
   activeMotionRef.current = activeMotion;
+  const manualEditTimestampRef = useRef(manualEditTimestamp);
+  manualEditTimestampRef.current = manualEditTimestamp;
+  const onIdleActChangeRef = useRef(onIdleActChange);
+  onIdleActChangeRef.current = onIdleActChange;
   const highlightedPartRef = useRef(highlightedPartId);
   highlightedPartRef.current = highlightedPartId;
 
   const physicsRef = useRef(createInitialPhysicsState());
+  const idleDirectorRef = useRef(createIdleDirector(performance.now()));
+  const lastReportedIdleLabelRef = useRef<string | null>(null);
   const smoothParamsRef = useRef<RigParams>({ ...manualParams });
   const externalMocapRef = useRef<{ frame: MocapFrame; receivedAt: number } | null>(null);
 
@@ -195,7 +211,8 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       }
 
       // 2) Cursor / Drag Follow (Circular Soft-Clamp + Gaze-First Atelier hierarchy)
-      if (s.dragFollow && pointerTargetRef.current.active) {
+      const pointerTracking = Boolean(s.dragFollow && !s.editLandmarks && pointerTargetRef.current.active);
+      if (pointerTracking) {
         const { nx, ny } = pointerTargetRef.current;
         const r = Math.hypot(nx, ny);
         const softScale = r > 1e-4 ? Math.tanh(r * 1.05) / r : 0;
@@ -208,6 +225,22 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         target.eyeBallY = Math.max(-1, Math.min(1, base.eyeBallY - my * 0.85));
         target.bodyAngleX = Math.max(-10, Math.min(10, base.bodyAngleX + mx * 3.4));
         target.bodyAngleZ = Math.max(-10, Math.min(10, base.bodyAngleZ + mx * 2.0));
+      }
+
+      // 2.5) Autonomous Living Idle Choreography (organic sway + rotating expressions & motions)
+      const idleRes = stepIdleDirector(idleDirectorRef.current, target, now, dt, {
+        enabled: s.autoIdle && !s.editLandmarks,
+        pointerActive: pointerTracking,
+        manualMotionActive: Boolean(activeMotionRef.current),
+        manualExpressionActive: activeExpressionRef.current !== 'normal',
+        manualSliderCooldownUntil: manualEditTimestampRef.current + 6000,
+      });
+      if (idleRes.triggerBounceStrength !== null) {
+        triggerBounceImpulse(physicsRef.current, idleRes.triggerBounceStrength);
+      }
+      if (idleRes.activeLabel !== lastReportedIdleLabelRef.current) {
+        lastReportedIdleLabelRef.current = idleRes.activeLabel;
+        onIdleActChangeRef.current?.(idleRes.activeLabel);
       }
 
       // 3) Procedural Motion Override
@@ -223,10 +256,15 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
           if (ov.angleX !== undefined) target.angleX = Math.max(-30, Math.min(30, target.angleX + ov.angleX));
           if (ov.angleY !== undefined) target.angleY = Math.max(-30, Math.min(30, target.angleY + ov.angleY));
           if (ov.angleZ !== undefined) target.angleZ = Math.max(-30, Math.min(30, target.angleZ + ov.angleZ));
+          if (ov.bodyAngleX !== undefined) target.bodyAngleX = Math.max(-10, Math.min(10, target.bodyAngleX + ov.bodyAngleX));
           if (ov.bodyAngleZ !== undefined) target.bodyAngleZ = Math.max(-10, Math.min(10, target.bodyAngleZ + ov.bodyAngleZ));
+          if (ov.eyeLOpen !== undefined) target.eyeLOpen = Math.max(0, Math.min(1, target.eyeLOpen * ov.eyeLOpen));
+          if (ov.eyeROpen !== undefined) target.eyeROpen = Math.max(0, Math.min(1, target.eyeROpen * ov.eyeROpen));
           if (ov.mouthOpenY !== undefined) target.mouthOpenY = Math.max(target.mouthOpenY, ov.mouthOpenY);
           if (ov.browY !== undefined) target.browY = Math.max(-1, Math.min(1, target.browY + ov.browY));
           if (ov.eyeBallX !== undefined) target.eyeBallX = Math.max(-1, Math.min(1, target.eyeBallX + ov.eyeBallX));
+          if (ov.eyeBallY !== undefined) target.eyeBallY = Math.max(-1, Math.min(1, target.eyeBallY + ov.eyeBallY));
+          if (ov.cheekBlush !== undefined) target.cheekBlush = Math.max(0, Math.min(1, target.cheekBlush + ov.cheekBlush));
           if (ov.wind !== undefined) target.wind = Math.max(target.wind, ov.wind);
         }
       }

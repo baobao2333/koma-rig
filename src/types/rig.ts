@@ -110,6 +110,7 @@ export type MotionId = 'nod' | 'tilt' | 'talk' | 'breeze' | 'bounce';
 export type StageBackground = 'paper' | 'grid' | 'chroma' | 'ink';
 
 export interface ViewerSettings {
+  autoIdle: boolean;
   dragFollow: boolean;
   autoBlink: boolean;
   autoBreath: boolean;

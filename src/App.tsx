@@ -98,6 +98,7 @@ export default function App() {
   const [resetCameraTrigger, setResetCameraTrigger] = useState(0);
 
   const [settings, setSettings] = useState<ViewerSettings>({
+    autoIdle: true,
     dragFollow: true,
     autoBlink: true,
     autoBreath: true,
@@ -106,6 +107,8 @@ export default function App() {
     editLandmarks: false,
     background: 'paper',
   });
+  const [idleActLabel, setIdleActLabel] = useState<string | null>(null);
+  const [manualEditTimestamp, setManualEditTimestamp] = useState<number>(0);
 
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -209,6 +212,7 @@ export default function App() {
   }, [refreshHealth]);
 
   const handleParamChange = useCallback(<K extends keyof RigParams>(key: K, value: RigParams[K]) => {
+    setManualEditTimestamp(performance.now());
     setParams((prev) => ({ ...prev, [key]: value }));
   }, []);
 
@@ -234,12 +238,22 @@ export default function App() {
   const handleResetParams = useCallback(() => {
     setActiveExpression('normal');
     setActiveMotion(null);
+    setManualEditTimestamp(0);
     setParams({ ...DEFAULT_RIG_PARAMS });
     showToast('所有骨骼参数已归零');
   }, [showToast]);
 
   const toggleSetting = useCallback(
-    (key: 'dragFollow' | 'autoBlink' | 'autoBreath' | 'physicsEnabled' | 'showMesh' | 'editLandmarks') => {
+    (
+      key:
+        | 'autoIdle'
+        | 'dragFollow'
+        | 'autoBlink'
+        | 'autoBreath'
+        | 'physicsEnabled'
+        | 'showMesh'
+        | 'editLandmarks'
+    ) => {
       setSettings((s) => ({ ...s, [key]: !s[key] }));
     },
     []
@@ -753,6 +767,7 @@ export default function App() {
   };
 
   const stageToggleButtons = [
+    { key: 'autoIdle' as const, label: '演出', icon: Sparkles },
     { key: 'dragFollow' as const, label: '追踪', icon: MousePointer2 },
     { key: 'autoBlink' as const, label: '眨眼', icon: Eye },
     { key: 'autoBreath' as const, label: '呼吸', icon: Activity },
@@ -997,17 +1012,20 @@ export default function App() {
             model={model}
             manualParams={params}
             settings={settings}
+            activeExpression={activeExpression}
             activeMotion={activeMotion}
+            manualEditTimestamp={manualEditTimestamp}
             highlightedPartId={highlightedPartId}
             resetCameraTrigger={resetCameraTrigger}
             onFpsUpdate={setFps}
             onEffectiveParamsSample={setLiveParams}
+            onIdleActChange={setIdleActLabel}
             onLandmarksChange={handleLandmarksChange}
             onMotionComplete={() => setActiveMotion(null)}
           />
 
-          {/* Subtle top-left interaction legend */}
-          <div className="pointer-events-none absolute top-4 left-4 z-20">
+          {/* Subtle top-left interaction legend + live autonomous performance pill */}
+          <div className="pointer-events-none absolute top-4 left-4 z-20 flex items-center gap-2 flex-wrap">
             <div
               className={`inline-flex items-center gap-2 rounded-md px-2.5 py-1 text-[10.5px] backdrop-blur-sm border ${
                 settings.background === 'ink'
@@ -1023,6 +1041,18 @@ export default function App() {
               <span className="opacity-40">·</span>
               <span>拖入/粘贴图片换立绘</span>
             </div>
+            {settings.autoIdle && idleActLabel && (
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[10.5px] font-medium backdrop-blur-sm border transition-all ${
+                  settings.background === 'ink'
+                    ? 'bg-[#254EDB]/30 border-[#60A5FA]/30 text-blue-100'
+                    : 'bg-[#EEF2FD]/90 border-[#254EDB]/25 text-[#254EDB]'
+                }`}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-[#254EDB] animate-pulse" />
+                <span>自由演出 · {idleActLabel}</span>
+              </div>
+            )}
           </div>
 
           {/* BOTTOM FLOATING PERFORMANCE DOCK (Clean balanced 2-row compact dock) */}
