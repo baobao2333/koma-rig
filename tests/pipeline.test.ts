@@ -6,6 +6,8 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
+import { initializeCanvas, readPsd } from 'ag-psd';
+import { buildMultiLayerPsd } from '../src/utils/psdBuilder.js';
 import { resolveCodexBinary, runCodexCliImageGen } from '../server/codexImageGenCli.js';
 import { isLoopbackAddress } from '../server/codexImageGen.js';
 import {
@@ -757,3 +759,56 @@ if (process.platform === 'win32') {
     assert.equal((await resolveCodexBinary())?.toLowerCase(), nativeExe.toLowerCase());
   });
 }
+
+test('buildMultiLayerPsd produces Krita-compatible RGBA PSD with Unicode layer names and composite preview', () => {
+  const width = 4;
+  const height = 4;
+  const bg = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < bg.length; i += 4) {
+    bg[i] = 20;
+    bg[i + 1] = 160;
+    bg[i + 2] = 180;
+    bg[i + 3] = 255;
+  }
+  const fg = new Uint8ClampedArray(width * height * 4);
+  // Single opaque red pixel at (1, 2)
+  const p = (2 * width + 1) * 4;
+  fg[p] = 240;
+  fg[p + 1] = 80;
+  fg[p + 2] = 120;
+  fg[p + 3] = 255;
+
+  const psdBytes = buildMultiLayerPsd({
+    width,
+    height,
+    layers: [
+      { name: '01_背景底图', rgba: bg, opacity: 1, hidden: false },
+      { name: '02_人物前刘海', rgba: fg, opacity: 1, hidden: false },
+      { name: '03_隐藏参考层', rgba: fg, opacity: 0.5, hidden: true },
+    ],
+  });
+
+  // Verify PSD magic header ("8BPS")
+  assert.equal(Buffer.from(psdBytes.slice(0, 4)).toString('ascii'), '8BPS');
+
+  initializeCanvas(
+    () => { throw new Error('unexpected canvas call'); },
+    (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }) as ImageData
+  );
+  const parsed = readPsd(psdBytes, { useImageData: true });
+  assert.equal(parsed.width, width);
+  assert.equal(parsed.height, height);
+  assert.equal(parsed.children?.length, 3);
+  assert.deepEqual(parsed.children?.map((c) => c.name), ['01_背景底图', '02_人物前刘海', '03_隐藏参考层']);
+  assert.equal(parsed.children?.[2].hidden, true);
+  // Trimmed foreground layer should sit exactly at (1, 2)
+  assert.equal(parsed.children?.[1].left, 1);
+  assert.equal(parsed.children?.[1].top, 2);
+  assert.equal(parsed.children?.[1].right, 2);
+  assert.equal(parsed.children?.[1].bottom, 3);
+  // Composite preview should reflect red pixel at (1, 2) and teal pixel at (0, 0)
+  const comp = parsed.imageData?.data;
+  assert.ok(comp);
+  assert.deepEqual([comp[0], comp[1], comp[2], comp[3]], [20, 160, 180, 255]);
+  assert.deepEqual([comp[p], comp[p + 1], comp[p + 2], comp[p + 3]], [240, 80, 120, 255]);
+});

@@ -4,6 +4,7 @@ node_modules/
 # Production build & Wrangler cache
 dist/
 .wrangler/
+outputs/
 
 # Environment variables & secrets
 .env

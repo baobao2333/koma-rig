@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   Download,
+  Layers,
   KeyRound,
   Crosshair,
   Video,
@@ -40,7 +41,7 @@ import {
   checkApiHealth,
   regeneratePartApi,
 } from './services/api';
-import { exportRigBundleZip } from './utils/exporter';
+import { exportRigBundleZip, exportRigLayersPsd } from './utils/exporter';
 
 const STAGE_SWATCHES: Array<{ id: StageBackground; label: string; color: string; ring: string }> = [
   { id: 'paper', label: '画纸', color: '#F3F0E8', ring: '#CFC8BC' },
@@ -80,6 +81,7 @@ export default function App() {
     ? (hasPostProcessKey ? '双引擎就绪' : '生图就绪 · 待配拆件')
     : (hasPostProcessKey ? '拆件就绪 · 待配生图' : 'API 设置');
   const [isExporting, setIsExporting] = useState(false);
+  const [isExportingPsd, setIsExportingPsd] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -215,6 +217,19 @@ export default function App() {
     }
   }, [isExporting, model, showToast]);
 
+  const handleExportPsd = useCallback(async () => {
+    if (isExportingPsd) return;
+    setIsExportingPsd(true);
+    try {
+      await exportRigLayersPsd(model);
+      showToast(`已导出多图层 PSD（${model.parts.length} 层，兼容 Krita / PS）`);
+    } catch (err: any) {
+      showToast(err?.message || '导出 PSD 失败，请重试');
+    } finally {
+      setIsExportingPsd(false);
+    }
+  }, [isExportingPsd, model, showToast]);
+
   const handleModelReady = useCallback(
     (newModel: AvatarModel) => {
       setModel(newModel);
@@ -331,6 +346,21 @@ export default function App() {
           >
             <KeyRound className="w-3.5 h-3.5" />
             {apiStatus}
+          </button>
+
+          <button
+            onClick={handleExportPsd}
+            aria-label="导出 PSD"
+            title="导出多图层 PSD（兼容 Krita / Photoshop）"
+            disabled={isExportingPsd}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#1A1917]/30 px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer disabled:opacity-50"
+          >
+            {isExportingPsd ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Layers className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden sm:inline">导出 PSD</span>
           </button>
 
           <button
