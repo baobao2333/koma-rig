@@ -55,7 +55,7 @@ interface CreatorModalProps {
 }
 
 type InputTab = 'upload' | 'generate';
-type EngineMode = 'native-layered' | 'full-parts' | 'local-smart';
+type EngineMode = 'full-parts' | 'local-smart';
 
 export const CreatorModal: React.FC<CreatorModalProps> = ({
   open,
@@ -80,12 +80,12 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const [sourceDims, setSourceDims] = useState<{ w: number; h: number }>({ w: 864, h: 1152 });
   const [removeBgFirst, setRemoveBgFirst] = useState(true);
   const [engineMode, setEngineMode] = useState<EngineMode>(
-    hasApiKey ? 'native-layered' : 'local-smart'
+    hasApiKey ? 'full-parts' : 'local-smart'
   );
 
   useEffect(() => {
     if (hasApiKey && engineMode === 'local-smart') {
-      setEngineMode('native-layered');
+      setEngineMode('full-parts');
     }
   }, [hasApiKey]);
 
@@ -307,7 +307,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
       const controller = new AbortController();
       abortRef.current = controller;
 
-      const totalSteps = engineMode === 'native-layered' ? 6 : 12;
+      const totalSteps = 12;
       let workingImage = sourceImageUrl;
 
       if (removeBgFirst) {
@@ -487,6 +487,8 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
           }
 
           const useRoiForRetry = Boolean(retryRoi && isHeadRoiRole(part.role));
+          const customInstruction = buildRegistrationRetryInstruction(part.role, check);
+
           const retryRes = await regeneratePartApi(
             {
               sourceImageUrl: useRoiForRetry ? retryRoi!.roiImageUrl : workingImage,
@@ -494,7 +496,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
               landmarks: useRoiForRetry
                 ? mapFullLandmarksToRoi(finalLandmarks, retryRoi!.roiBox)
                 : finalLandmarks,
-              customInstruction: buildRegistrationRetryInstruction(part.role, check),
+              customInstruction,
               imageSize,
               aspectRatio: useRoiForRetry ? '1:1' : fullAspectRatio,
             },
@@ -557,7 +559,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
         landmarks: finalLandmarks,
         createdWith: 'nano-banana-3',
         createdAt: Date.now(),
-        modelNote: `由 Nano Banana 3 (${engineMode === 'full-parts' ? '精细逐层拆解' : '原生多层拆解'}${headRoiCrop ? ' · 头部特写对齐' : ''}) 拆解生成`,
+        modelNote: `由 Nano Banana 3 (原生多层精细拆解${headRoiCrop ? ' · 头部特写对齐' : ''}) 拆解生成`,
       };
       setStreamedParts(verifiedParts);
       setCompletedModel(newModel);
@@ -873,17 +875,10 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
               <div className="grid grid-cols-1 gap-2">
                 {[
                   {
-                    id: 'native-layered' as EngineMode,
-                    title: 'Nano Banana 3 原生多层拆解 + 表情差分',
-                    badge: '推荐 · 极速',
-                    desc: '调用 gemini-nano-banana-3 原生图层拆解与透明 Alpha 通道，拆出后发、身体、脸部、前刘海及闭眼/张嘴差分（约 3~4 次调用）。',
-                    needsKey: true,
-                  },
-                  {
                     id: 'full-parts' as EngineMode,
-                    title: 'Nano Banana 3 精细全部件逐层拆解',
-                    badge: '高精度 · 11层',
-                    desc: '逐层隔离后发、左/右双马尾、身体、纯净皮肤脸基、左/右眼、闭眼、眉毛、闭/张嘴、前刘海，像素 1:1 严格对齐并补全遮挡。',
+                    title: 'Nano Banana 3 自动拆件（12 层完整 Live2D）',
+                    badge: '推荐 · 并行 4 次',
+                    desc: '并行调用 nano-banana-3-layer-decomposition 一次拆出全身结构（后发/双马尾/身体/前刘海）与 1:1 头部精细五官（纯净脸基/左右眼/眉毛/嘴）+ 闭眼/张嘴差分，自动像素对齐校验。',
                     needsKey: true,
                   },
                   {

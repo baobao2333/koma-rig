@@ -23,6 +23,7 @@ export interface WorkerEnv {
   OPENROUTER_API_KEY?: string;
   GEMINI_API_KEY?: string;
   IMAGE_MODEL?: string;
+  LAYER_MODEL?: string;
   VISION_MODEL?: string;
 }
 
@@ -37,7 +38,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Content-Type, x-api-provider, x-api-key, x-gemini-api-key, x-api-base-url, x-image-model, x-vision-model',
+    'Content-Type, x-api-provider, x-api-key, x-gemini-api-key, x-api-base-url, x-image-model, x-layer-model, x-vision-model',
 };
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -90,6 +91,12 @@ function resolveProviderConfig(
     env.IMAGE_MODEL?.trim() ||
     undefined;
 
+  const layerModel =
+    bodyOverride?.layerModel?.trim() ||
+    request.headers.get('x-layer-model')?.trim() ||
+    env.LAYER_MODEL?.trim() ||
+    undefined;
+
   const visionModel =
     bodyOverride?.visionModel?.trim() ||
     request.headers.get('x-vision-model')?.trim() ||
@@ -101,6 +108,7 @@ function resolveProviderConfig(
     apiKey: headerKey || envKey,
     baseUrl,
     imageModel,
+    layerModel,
     visionModel,
   };
 }
@@ -151,6 +159,7 @@ export default {
         runtime: 'cloudflare-workers',
         provider: cfg.provider,
         model: resolved.imageModel,
+        layerModel: resolved.layerModel,
         visionModel: resolved.visionModel,
         hasServerKey,
         hasKey: Boolean(cfg.apiKey),
@@ -294,6 +303,10 @@ export default {
         }
       };
 
+      const keepaliveTimer = setInterval(() => {
+        void writer.write(encoder.encode(': keepalive\n\n')).catch(() => {});
+      }, 15_000);
+
       const pipelineTask = (async () => {
         try {
           let workingImage = imageUrl;
@@ -345,6 +358,7 @@ export default {
             error: formatUpstreamError(err, 'Nano Banana 3 拆件过程中出现错误。'),
           });
         } finally {
+          clearInterval(keepaliveTimer);
           try {
             await writer.close();
           } catch {

@@ -68,6 +68,12 @@ function resolveProviderConfig(req: express.Request): ProviderConfig {
     process.env.IMAGE_MODEL?.trim() ||
     undefined;
 
+  const layerModel =
+    bodyOverride?.layerModel?.trim() ||
+    req.header('x-layer-model')?.trim() ||
+    process.env.LAYER_MODEL?.trim() ||
+    undefined;
+
   const visionModel =
     bodyOverride?.visionModel?.trim() ||
     req.header('x-vision-model')?.trim() ||
@@ -79,6 +85,7 @@ function resolveProviderConfig(req: express.Request): ProviderConfig {
     apiKey: headerKey || envKey,
     baseUrl,
     imageModel,
+    layerModel,
     visionModel,
   };
 }
@@ -110,6 +117,7 @@ app.get('/api/health', (req, res) => {
     ok: true,
     provider: cfg.provider,
     model: resolved.imageModel,
+    layerModel: resolved.layerModel,
     visionModel: resolved.visionModel,
     hasServerKey,
     hasKey,
@@ -240,8 +248,18 @@ app.post('/api/decompose', async (req, res) => {
   res.flushHeaders();
 
   const sendEvent = (payload: Record<string, unknown>) => {
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
   };
+
+  // Emit periodic SSE comments while long multi-layer decomposition runs (~90s)
+  // so proxies, browsers, and edge gateways never close idle SSE streams.
+  const keepaliveTimer = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(': keepalive\n\n');
+    }
+  }, 15_000);
 
   try {
     let workingImage = imageUrl;
@@ -291,6 +309,7 @@ app.post('/api/decompose', async (req, res) => {
       error: formatUpstreamError(err, 'Nano Banana 3 拆件过程中出现错误。'),
     });
   } finally {
+    clearInterval(keepaliveTimer);
     res.end();
   }
 });
