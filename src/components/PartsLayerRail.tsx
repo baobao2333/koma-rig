@@ -10,6 +10,7 @@ import {
   Loader2,
   Image as ImageIcon,
   SlidersHorizontal,
+  AlertTriangle,
 } from 'lucide-react';
 import type { AvatarModel, RigPart } from '../types/rig';
 import { PART_ROLE_META } from '../engine/presets';
@@ -152,6 +153,14 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                   <span className="text-[12px] font-medium text-[#1A1917] truncate">
                     {part.name}
                   </span>
+                  {part.alignmentWarning && (
+                    <span
+                      title={`对齐异常：${part.alignmentWarning}（悬停点击右侧重绘按钮可校正）`}
+                      className="inline-flex items-center text-[#D97706] shrink-0"
+                    >
+                      <AlertTriangle className="w-3 h-3" />
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-[#7D776E] whitespace-nowrap overflow-hidden">
                   <span className="font-mono-num shrink-0">Z{part.zIndex}</span>

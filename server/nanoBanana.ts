@@ -23,10 +23,19 @@ export interface GenerateCharacterRequest {
   imageSize?: '1K' | '2K';
 }
 
+export interface HeadRoiPayload {
+  imageUrl: string;
+  box: { x: number; y: number; w: number; h: number };
+  landmarks?: AvatarLandmarks;
+}
+
 export interface DecomposeOptions {
   mode: 'native-layered' | 'full-parts';
   imageSize?: '1K' | '2K';
   aspectRatio?: string;
+  precomputedLandmarks?: AvatarLandmarks;
+  precomputedHasTwinTails?: boolean;
+  headRoi?: HeadRoiPayload;
 }
 
 export interface ProgressCallback {
@@ -36,6 +45,7 @@ export interface ProgressCallback {
     stage: string;
     message: string;
     part?: RigPart;
+    roiBox?: { x: number; y: number; w: number; h: number };
     landmarks?: AvatarLandmarks;
     done?: boolean;
   }): void;
@@ -287,20 +297,35 @@ async function fetchJsonWithTimeout(
   init: RequestInit,
   timeoutMs = 180_000
 ): Promise<{ ok: boolean; status: number; rawBody: string; json: any }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
-    const rawBody = await res.text();
-    let json: any = null;
+  const attempt = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      json = JSON.parse(rawBody);
-    } catch {
-      // non-json response
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      const rawBody = await res.text();
+      let json: any = null;
+      try {
+        json = JSON.parse(rawBody);
+      } catch {
+        // non-json response
+      }
+      return { ok: res.ok, status: res.status, rawBody, json };
+    } finally {
+      clearTimeout(timer);
     }
-    return { ok: res.ok, status: res.status, rawBody, json };
-  } finally {
-    clearTimeout(timer);
+  };
+
+  try {
+    return await attempt();
+  } catch (err: any) {
+    const msg = String(err?.message || err?.cause?.code || '');
+    const isTransientSocket =
+      err?.name !== 'AbortError' &&
+      /fetch failed|ECONNRESET|UND_ERR_SOCKET|ETIMEDOUT|socket/i.test(msg);
+    if (!isTransientSocket) throw err;
+    console.warn(`[fetchJsonWithTimeout] Transient network error (${msg}), retrying once...`);
+    await new Promise((r) => setTimeout(r, 800));
+    return attempt();
   }
 }
 
@@ -536,6 +561,7 @@ async function invokeImageModel(
     aspectRatio?: string;
     imageSize?: '1K' | '2K';
     background?: 'transparent' | 'auto';
+    preferChat?: boolean;
   }
 ): Promise<{ images: ExtractedImage[]; text: string; model: string }> {
   const resolved = resolveEffectiveModels(cfg);
@@ -638,9 +664,13 @@ async function invokeImageModel(
     );
   } else {
     // On VibeShell and OpenAI-compatible image relays, `/v1/images/edits` honors `background: "transparent"`
-    // and returns true 4-channel RGBA PNGs! On OpenRouter or multi-layer `auto` calls, try `/chat/completions` first.
+    // and returns true 4-channel RGBA PNGs! For native multi-layer decomposition (`preferChat: true`),
+    // OpenRouter, or `background: "auto"`, use `/chat/completions` first so the model returns all pixel-registered
+    // RGBA layers in a single shared coordinate pass.
     const preferChatFirst =
-      resolved.baseUrl.includes('openrouter.ai') || args.background === 'auto';
+      Boolean(args.preferChat) ||
+      resolved.baseUrl.includes('openrouter.ai') ||
+      args.background === 'auto';
 
     if (preferChatFirst) {
       const chatRes = await invokeRelayChatCompletionsImage(cfg, resolved.baseUrl, resolved.imageModel, args);
@@ -870,7 +900,12 @@ export async function isolateCharacterBackground(
 export async function detectCharacterLandmarks(
   cfg: ProviderConfig,
   imageInput: string
-): Promise<{ landmarks: AvatarLandmarks; hasTwinTails: boolean; hasLongBackHair: boolean }> {
+): Promise<{
+  landmarks: AvatarLandmarks;
+  hasTwinTails: boolean;
+  hasLongBackHair: boolean;
+  isFallback: boolean;
+}> {
   const defaultResult = {
     landmarks: {
       headPivot: { x: 0.5, y: 0.52 },
@@ -890,6 +925,7 @@ export async function detectCharacterLandmarks(
     },
     hasTwinTails: true,
     hasLongBackHair: true,
+    isFallback: true,
   };
 
   try {
@@ -927,6 +963,7 @@ Return ONLY valid JSON with this exact schema:
         landmarks: clampLandmarks(parsed.landmarks),
         hasTwinTails: Boolean(parsed.hasTwinTails),
         hasLongBackHair: Boolean(parsed.hasLongBackHair),
+        isFallback: false,
       };
     }
   } catch (err) {
@@ -1175,14 +1212,108 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
   ];
 }
 
+const HEAD_ROI_ROLES = new Set<PartRole>([
+  'head_base',
+  'eye_l',
+  'eye_r',
+  'eye_closed',
+  'eyebrows',
+  'mouth',
+  'mouth_open',
+]);
+
+/**
+ * Extract `head_base` (bald face skin silhouette) via native 4-layer `/chat/completions`
+ * decomposition so the model keeps all 4 layers (back hair, body, bald head, front hair)
+ * locked in one shared 1:1 coordinate frame instead of zooming/recentering an isolated bald head.
+ * Automatically falls back to standard single-part extraction if the upstream returns < 3 images.
+ */
+async function extractHeadBaseViaNativeMultiLayer(
+  cfg: ProviderConfig,
+  sourceImage: string,
+  spec: PartSpec,
+  landmarks: AvatarLandmarks,
+  imageSize: '1K' | '2K' = '1K',
+  customInstruction?: string,
+  aspectRatio?: string
+): Promise<RigPart | null> {
+  try {
+    const promptLines = [
+      'Decompose this anime portrait into 4 pixel-registered, 100% SOLID full-canvas transparent RGBA PNG layers at the EXACT same 1:1 scale, framing, and pixel coordinates as the input image (DO NOT zoom, DO NOT crop, DO NOT recenter, DO NOT enlarge any layer):',
+      'Layer 1 (Back Hair): Complete solid back hair and twin-tails behind the head and shoulders.',
+      'Layer 2 (Body & Outfit): Complete solid neck, collar, shoulders, and outfit body with head and hair removed.',
+      'Layer 3 (Bald Head Base): Complete 100% SOLID bald oval head & face skin silhouette ONLY (forehead, temples, cheeks, ears, jawline, chin, subtle nose dot and cheek blush) — cleanly remove eyes, eyebrows, mouth, front bangs, hair, and neck below the chin, smoothly filling matching skin across the forehead and face at the EXACT same head size and position as the input.',
+      'Layer 4 (Front Hair): Complete solid front hair bangs, headpiece, and cheek-framing side locks only.',
+      AMODAL_SOLID_RULE,
+      ALIGNMENT_GUARD,
+    ];
+    if (customInstruction) {
+      promptLines.push(`Additional refinement for Layer 3 (Bald Head Base): ${customInstruction}`);
+    }
+
+    const res = await invokeImageModel(cfg, {
+      inputImage: sourceImage,
+      prompt: promptLines.join('\n'),
+      imageSize,
+      aspectRatio,
+      background: 'transparent',
+      preferChat: true,
+    });
+
+    if (res.images.length >= 3) {
+      const headImg = res.images[2];
+      return {
+        id: spec.id,
+        name: spec.name,
+        role: spec.role,
+        imageUrl: toDataUrl(headImg.data, headImg.mimeType),
+        zIndex: spec.zIndex,
+        visible: true,
+        opacity: 1,
+        depth: spec.depth,
+        pivot: spec.getPivot(landmarks),
+        bounds: { x: 0, y: 0, w: 1, h: 1 },
+        meshCols: spec.meshCols,
+        meshRows: spec.meshRows,
+        physicsWeight: spec.physicsWeight,
+        followHead: spec.followHead,
+        source: 'nano-banana-3',
+        promptHint: spec.prompt,
+      };
+    }
+  } catch (err) {
+    console.warn(
+      '[NanoBanana3] Native multi-layer head_base extraction fallback to single-part:',
+      err instanceof Error ? err.message : err
+    );
+  }
+  return null;
+}
+
 export async function extractSinglePartWithNanoBanana3(
   cfg: ProviderConfig,
   sourceImage: string,
   spec: PartSpec,
   landmarks: AvatarLandmarks,
   imageSize: '1K' | '2K' = '1K',
-  customInstruction?: string
+  customInstruction?: string,
+  aspectRatio?: string
 ): Promise<RigPart> {
+  // For bald `head_base` in full-parts / single-part mode, native 4-layer decomposition locks
+  // the head silhouette to 1:1 coordinates alongside hair & body instead of zooming the bald oval.
+  if (spec.role === 'head_base' && !spec.prompt.includes('KEEPING the character')) {
+    const multiLayerHead = await extractHeadBaseViaNativeMultiLayer(
+      cfg,
+      sourceImage,
+      spec,
+      landmarks,
+      imageSize,
+      customInstruction,
+      aspectRatio
+    );
+    if (multiLayerHead) return multiLayerHead;
+  }
+
   const fullPrompt = customInstruction
     ? `${spec.prompt}\nAdditional user refinement: ${customInstruction}`
     : spec.prompt;
@@ -1191,6 +1322,7 @@ export async function extractSinglePartWithNanoBanana3(
     inputImage: sourceImage,
     prompt: fullPrompt,
     imageSize,
+    aspectRatio,
     background: 'transparent',
   });
 
@@ -1223,28 +1355,75 @@ export async function decomposeCharacterPipeline(
   sourceImage: string,
   options: DecomposeOptions,
   onProgress: ProgressCallback
-): Promise<{ parts: RigPart[]; landmarks: AvatarLandmarks; cleanSourceUrl: string }> {
+): Promise<{
+  parts: RigPart[];
+  landmarks: AvatarLandmarks;
+  cleanSourceUrl: string;
+  partRoiBoxes?: Record<string, { x: number; y: number; w: number; h: number }>;
+}> {
   const imageSize = options.imageSize || '1K';
   const resolved = resolveEffectiveModels(cfg);
+  const headRoi = options.headRoi;
+  const partRoiBoxes: Record<string, { x: number; y: number; w: number; h: number }> = {};
 
-  onProgress({
-    step: 1,
-    totalSteps: options.mode === 'native-layered' ? 6 : 12,
-    stage: 'landmarks',
-    message: `正在使用 ${resolved.visionModel} 分析人物面部与骨骼锚点（双眼、嘴部、颈部、发根）...`,
-  });
+  let landmarks: AvatarLandmarks;
+  let hasTwinTails: boolean;
 
-  const { landmarks, hasTwinTails } = await detectCharacterLandmarks(cfg, sourceImage);
-  onProgress({
-    step: 2,
-    totalSteps: options.mode === 'native-layered' ? 6 : 12,
-    stage: 'landmarks_done',
-    message: `锚点识别完成${hasTwinTails ? '（检测到双马尾/侧垂发，已启用独立物理绑骨）' : ''}`,
-    landmarks,
-  });
+  if (options.precomputedLandmarks) {
+    landmarks = clampLandmarks(options.precomputedLandmarks);
+    hasTwinTails = options.precomputedHasTwinTails ?? true;
+    onProgress({
+      step: 2,
+      totalSteps: options.mode === 'native-layered' ? 6 : 12,
+      stage: 'landmarks_done',
+      message: `锚点已就绪${headRoi ? '（全身图已启用 1:1 头部特写对齐拆解）' : ''}`,
+      landmarks,
+    });
+  } else {
+    onProgress({
+      step: 1,
+      totalSteps: options.mode === 'native-layered' ? 6 : 12,
+      stage: 'landmarks',
+      message: `正在使用 ${resolved.visionModel} 分析人物面部与骨骼锚点（双眼、嘴部、颈部、发根）...`,
+    });
+
+    const detected = await detectCharacterLandmarks(cfg, sourceImage);
+    landmarks = detected.landmarks;
+    hasTwinTails = detected.hasTwinTails;
+    onProgress({
+      step: 2,
+      totalSteps: options.mode === 'native-layered' ? 6 : 12,
+      stage: 'landmarks_done',
+      message: `锚点识别完成${hasTwinTails ? '（检测到双马尾/侧垂发，已启用独立物理绑骨）' : ''}`,
+      landmarks,
+    });
+  }
 
   const allSpecs = getPartSpecs(hasTwinTails);
   const parts: RigPart[] = [];
+
+  const extractSpec = async (spec: PartSpec): Promise<{
+    part: RigPart;
+    roiBox?: { x: number; y: number; w: number; h: number };
+  }> => {
+    const useRoi = Boolean(headRoi?.imageUrl && HEAD_ROI_ROLES.has(spec.role));
+    const inputImg = useRoi ? headRoi!.imageUrl : sourceImage;
+    const partAspect = useRoi ? '1:1' : options.aspectRatio;
+    const part = await extractSinglePartWithNanoBanana3(
+      cfg,
+      inputImg,
+      spec,
+      landmarks,
+      imageSize,
+      undefined,
+      partAspect
+    );
+    if (useRoi && headRoi) {
+      partRoiBoxes[part.id] = headRoi.box;
+      return { part, roiBox: headRoi.box };
+    }
+    return { part };
+  };
 
   if (options.mode === 'native-layered') {
     onProgress({
@@ -1260,7 +1439,9 @@ export async function decomposeCharacterPipeline(
       const multiLayerResp = await invokeImageModel(cfg, {
         inputImage: sourceImage,
         imageSize,
-        background: 'auto',
+        aspectRatio: options.aspectRatio,
+        background: 'transparent',
+        preferChat: true,
         prompt: [
           'Decompose this anime character illustration into 4 pixel-registered, 100% SOLID (non-hollow, amodally completed) full-canvas transparent RGBA layers for Live2D rigging, in this exact order:',
           'Layer 1 (Back Hair): COMPLETE SOLID curtain of ALL back hair & side twin-tails — fill the ENTIRE center behind the head, neck, shoulders, and torso with solid continuous hair strands & inner shadow (ZERO hollow head/body-shaped cutout hole!).',
@@ -1334,13 +1515,14 @@ export async function decomposeCharacterPipeline(
         message: `正在逐层精准提取 ${nativeCoreSpecs.map((s) => s.name).join('、')} 图层...`,
       });
       const extracted = await runInBatches(nativeCoreSpecs, 2, async (spec) => {
-        const part = await extractSinglePartWithNanoBanana3(cfg, sourceImage, spec, landmarks, imageSize);
+        const { part, roiBox } = await extractSpec(spec);
         onProgress({
           step: 4,
           totalSteps: 6,
           stage: 'part_ready',
           message: `部件已拆出：${part.name}`,
           part,
+          roiBox,
         });
         return part;
       });
@@ -1356,13 +1538,14 @@ export async function decomposeCharacterPipeline(
     });
     const exprParts = await runInBatches(exprSpecs, 2, async (spec) => {
       try {
-        const part = await extractSinglePartWithNanoBanana3(cfg, sourceImage, spec, landmarks, imageSize);
+        const { part, roiBox } = await extractSpec(spec);
         onProgress({
           step: 5,
           totalSteps: 6,
           stage: 'part_ready',
           message: `差分图层已就绪：${part.name}`,
           part,
+          roiBox,
         });
         return part;
       } catch (e) {
@@ -1383,7 +1566,7 @@ export async function decomposeCharacterPipeline(
         stage: `extract_${spec.role}`,
         message: `正在拆解部件：${spec.name}...`,
       });
-      const part = await extractSinglePartWithNanoBanana3(cfg, sourceImage, spec, landmarks, imageSize);
+      const { part, roiBox } = await extractSpec(spec);
       completed++;
       onProgress({
         step: completed,
@@ -1391,6 +1574,7 @@ export async function decomposeCharacterPipeline(
         stage: 'part_ready',
         message: `已完成部件：${part.name}`,
         part,
+        roiBox,
       });
       return part;
     });
@@ -1407,7 +1591,12 @@ export async function decomposeCharacterPipeline(
     done: true,
   });
 
-  return { parts, landmarks, cleanSourceUrl: sourceImage };
+  return {
+    parts,
+    landmarks,
+    cleanSourceUrl: sourceImage,
+    partRoiBoxes: Object.keys(partRoiBoxes).length > 0 ? partRoiBoxes : undefined,
+  };
 }
 
 export async function regenerateSinglePartByRole(
@@ -1416,7 +1605,8 @@ export async function regenerateSinglePartByRole(
   role: PartRole,
   landmarks: AvatarLandmarks,
   customInstruction?: string,
-  imageSize: '1K' | '2K' = '1K'
+  imageSize: '1K' | '2K' = '1K',
+  aspectRatio?: string
 ): Promise<RigPart> {
   const allSpecs = getPartSpecs(true);
   const spec =
@@ -1435,7 +1625,15 @@ export async function regenerateSinglePartByRole(
       prompt: `Paint the COMPLETE, 100% SOLID ${role} part of this anime character as a standalone Live2D texture on a transparent RGBA background. Solidly reconstruct any regions occluded by overlapping parts so there are ZERO hollow cutouts or silhouette holes. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     } as PartSpec);
 
-  return extractSinglePartWithNanoBanana3(cfg, sourceImage, spec, landmarks, imageSize, customInstruction);
+  return extractSinglePartWithNanoBanana3(
+    cfg,
+    sourceImage,
+    spec,
+    landmarks,
+    imageSize,
+    customInstruction,
+    aspectRatio
+  );
 }
 
 async function runInBatches<T, R>(

@@ -219,7 +219,16 @@ app.post('/api/decompose', async (req, res) => {
     return;
   }
 
-  const { imageUrl, mode = 'native-layered', imageSize = '1K', removeBgFirst = false } = req.body || {};
+  const {
+    imageUrl,
+    mode = 'native-layered',
+    imageSize = '1K',
+    removeBgFirst = false,
+    aspectRatio,
+    precomputedLandmarks,
+    precomputedHasTwinTails,
+    headRoi,
+  } = req.body || {};
   if (!imageUrl || typeof imageUrl !== 'string') {
     res.status(400).json({ error: '缺少源角色图片。' });
     return;
@@ -256,7 +265,14 @@ app.post('/api/decompose', async (req, res) => {
     const result = await decomposeCharacterPipeline(
       cfg,
       workingImage,
-      { mode, imageSize },
+      {
+        mode,
+        imageSize,
+        aspectRatio,
+        precomputedLandmarks,
+        precomputedHasTwinTails,
+        headRoi,
+      },
       (ev) => sendEvent(ev)
     );
 
@@ -266,6 +282,7 @@ app.post('/api/decompose', async (req, res) => {
       parts: result.parts,
       landmarks: result.landmarks,
       cleanSourceUrl: result.cleanSourceUrl,
+      partRoiBoxes: result.partRoiBoxes,
     });
   } catch (err: any) {
     console.error('[API /decompose]', err);
@@ -286,7 +303,14 @@ app.post('/api/regenerate-part', async (req, res) => {
     return;
   }
 
-  const { sourceImageUrl, role, landmarks, customInstruction, imageSize = '1K' } = req.body || {};
+  const {
+    sourceImageUrl,
+    role,
+    landmarks,
+    customInstruction,
+    imageSize = '1K',
+    aspectRatio,
+  } = req.body || {};
   if (!sourceImageUrl || !role || !landmarks) {
     res.status(400).json({ error: '缺少重绘部件所需参数。' });
     return;
@@ -299,7 +323,8 @@ app.post('/api/regenerate-part', async (req, res) => {
       role,
       landmarks,
       customInstruction,
-      imageSize
+      imageSize,
+      aspectRatio
     );
     res.json({ part });
   } catch (err: any) {

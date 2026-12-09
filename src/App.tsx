@@ -52,6 +52,16 @@ import {
   importRigFromFile,
 } from './utils/rigArchive';
 import {
+  buildHeadRoiCrop,
+  buildRegistrationRetryInstruction,
+  compositeRoiPartToFullCanvas,
+  computeNearestAspectRatio,
+  isHeadRoiRole,
+  mapFullLandmarksToRoi,
+  shouldUseHeadRoi,
+  validatePartRegistration,
+} from './utils/partRegistration';
+import {
   clearAllHistory,
   deleteHistoryModel,
   deleteUploadDraft,
@@ -275,28 +285,79 @@ export default function App() {
   const handleRegeneratePart = useCallback(
     async (part: RigPart) => {
       try {
-        showToast(`正在调用 Nano Banana 3 重新拆解「${part.name}」...`);
-        const res = await regeneratePartApi({
-          sourceImageUrl: model.sourceImageUrl,
-          role: part.role,
-          landmarks: model.landmarks,
-        });
+        const useRoi = isHeadRoiRole(part.role) && shouldUseHeadRoi(model.landmarks, false);
+        const fullAspectRatio = computeNearestAspectRatio(model.width, model.height);
+        let roiCrop = null;
+        if (useRoi) {
+          showToast(`正在使用 1:1 头部特写对齐重绘「${part.name}」...`);
+          roiCrop = await buildHeadRoiCrop(model.sourceImageUrl, model.landmarks);
+        } else {
+          showToast(`正在调用 Nano Banana 3 重新拆解「${part.name}」...`);
+        }
+
+        const runAttempt = async (customInstruction?: string): Promise<string> => {
+          const res = await regeneratePartApi({
+            sourceImageUrl: roiCrop ? roiCrop.roiImageUrl : model.sourceImageUrl,
+            role: part.role,
+            landmarks: roiCrop
+              ? mapFullLandmarksToRoi(model.landmarks, roiCrop.roiBox)
+              : model.landmarks,
+            customInstruction,
+            aspectRatio: roiCrop ? '1:1' : fullAspectRatio,
+          });
+          if (roiCrop) {
+            return compositeRoiPartToFullCanvas(
+              res.part.imageUrl,
+              roiCrop.roiBox,
+              roiCrop.fullWidth,
+              roiCrop.fullHeight
+            );
+          }
+          return res.part.imageUrl;
+        };
+
+        let chosenUrl = await runAttempt();
+        let chosenCheck = await validatePartRegistration(chosenUrl, part.role, model.landmarks);
+
+        if (!chosenCheck.ok) {
+          showToast(`「${part.name}」检测到对齐偏差，正在自动二次校正...`);
+          const retryUrl = await runAttempt(
+            buildRegistrationRetryInstruction(part.role, chosenCheck)
+          );
+          const retryCheck = await validatePartRegistration(retryUrl, part.role, model.landmarks);
+          if (retryCheck.ok || retryCheck.score < chosenCheck.score) {
+            chosenUrl = retryUrl;
+            chosenCheck = retryCheck;
+          }
+        }
+
         setModel((m) => {
           const next: AvatarModel = {
             ...m,
             parts: m.parts.map((p) =>
-              p.id === part.id ? { ...p, imageUrl: res.part.imageUrl, source: 'nano-banana-3' } : p
+              p.id === part.id
+                ? {
+                    ...p,
+                    imageUrl: chosenUrl,
+                    source: 'nano-banana-3',
+                    alignmentWarning: chosenCheck.ok ? undefined : chosenCheck.reason,
+                  }
+                : p
             ),
           };
           schedulePersistModelEdit(next);
           return next;
         });
-        showToast(`「${part.name}」重绘并热更新完成`);
+        showToast(
+          chosenCheck.ok
+            ? `「${part.name}」重绘并对齐校验通过`
+            : `「${part.name}」已更新（仍检测到轻微偏移，可再次点重绘）`
+        );
       } catch (err: any) {
         showToast(err?.message || '重绘部件失败');
       }
     },
-    [model.sourceImageUrl, model.landmarks, schedulePersistModelEdit, showToast]
+    [model.sourceImageUrl, model.landmarks, model.width, model.height, schedulePersistModelEdit, showToast]
   );
 
   const applyModelToStage = useCallback((nextModel: AvatarModel) => {

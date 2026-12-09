@@ -273,6 +273,10 @@ export default {
         mode = 'native-layered',
         imageSize = '1K',
         removeBgFirst = false,
+        aspectRatio,
+        precomputedLandmarks,
+        precomputedHasTwinTails,
+        headRoi,
       } = body;
       if (!imageUrl || typeof imageUrl !== 'string') {
         return jsonResponse({ error: '缺少源角色图片。' }, 400);
@@ -313,7 +317,14 @@ export default {
           const result = await decomposeCharacterPipeline(
             cfg,
             workingImage,
-            { mode, imageSize },
+            {
+              mode,
+              imageSize,
+              aspectRatio,
+              precomputedLandmarks,
+              precomputedHasTwinTails,
+              headRoi,
+            },
             (ev) => {
               void sendEvent(ev as unknown as Record<string, unknown>);
             }
@@ -325,6 +336,7 @@ export default {
             parts: result.parts,
             landmarks: result.landmarks,
             cleanSourceUrl: result.cleanSourceUrl,
+            partRoiBoxes: result.partRoiBoxes,
           });
         } catch (err: any) {
           console.error('[CF /api/decompose]', err);
@@ -367,6 +379,7 @@ export default {
         landmarks,
         customInstruction,
         imageSize = '1K',
+        aspectRatio,
       } = body;
       if (!sourceImageUrl || !role || !landmarks) {
         return jsonResponse({ error: '缺少重绘部件所需参数。' }, 400);
@@ -379,7 +392,8 @@ export default {
           role,
           landmarks,
           customInstruction,
-          imageSize
+          imageSize,
+          aspectRatio
         );
         return jsonResponse({ part });
       } catch (err: any) {

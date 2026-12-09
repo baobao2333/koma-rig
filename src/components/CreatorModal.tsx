@@ -16,13 +16,28 @@ import {
   Copy,
   Square,
 } from 'lucide-react';
-import type { AvatarLandmarks, AvatarModel, RigPart, UploadDraftRecord } from '../types/rig';
+import type { AvatarLandmarks, AvatarModel, RectNorm, RigPart, UploadDraftRecord } from '../types/rig';
 import { CHARACTER_PROMPT_PRESETS } from '../engine/presets';
 import {
   decomposeCharacterStreamApi,
+  detectLandmarksApi,
   generateCharacterApi,
+  regeneratePartApi,
+  removeBackgroundApi,
 } from '../services/api';
 import { localSmartDecompose } from '../engine/localDecomposer';
+import {
+  type HeadRoiCrop,
+  buildHeadRoiCrop,
+  buildRegistrationRetryInstruction,
+  compositeRoiPartToFullCanvas,
+  computeNearestAspectRatio,
+  isHeadRoiRole,
+  mapFullLandmarksToRoi,
+  mapRoiLandmarksToFull,
+  shouldUseHeadRoi,
+  validatePartRegistration,
+} from '../utils/partRegistration';
 
 interface CreatorModalProps {
   open: boolean;
@@ -275,12 +290,119 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const totalSteps = engineMode === 'native-layered' ? 6 : 12;
+      let workingImage = sourceImageUrl;
+
+      if (removeBgFirst) {
+        setProgress({
+          step: 0,
+          total: totalSteps,
+          message: '正在使用 Nano Banana 3 原生 Alpha 透明抠图预处理立绘...',
+        });
+        const bgRes = await removeBackgroundApi(
+          { imageUrl: sourceImageUrl, imageSize },
+          controller.signal
+        );
+        workingImage = bgRes.imageUrl;
+      }
+
+      // Measure actual working dimensions & aspect ratio
+      const fullAspectRatio = computeNearestAspectRatio(sourceDims.w, sourceDims.h);
+
+      // Step 1: Detect landmarks upfront so full-body / small-head images can automatically
+      // extract facial layers in a strictly 1:1 Head ROI crop (preventing AI zoom/recenter drift).
+      setProgress({
+        step: 1,
+        total: totalSteps,
+        message: '正在分析人物面部与骨骼锚点（双眼、嘴部、颈部、发根）...',
+      });
+
+      let detectedLandmarks: AvatarLandmarks | undefined;
+      let detectedHasTwinTails: boolean | undefined;
+      let headRoiCrop: HeadRoiCrop | null = null;
+      let roiLandmarks: AvatarLandmarks | undefined;
+
+      try {
+        const lmRes = await detectLandmarksApi({ imageUrl: workingImage }, controller.signal);
+        detectedLandmarks = lmRes.landmarks;
+        detectedHasTwinTails = lmRes.hasTwinTails;
+
+        if (shouldUseHeadRoi(lmRes.landmarks, Boolean(lmRes.isFallback))) {
+          setProgress({
+            step: 1,
+            total: totalSteps,
+            message: '检测到全身小头构图，正在构建 1:1 头部特写对齐区域并精修五官锚点...',
+          });
+          headRoiCrop = await buildHeadRoiCrop(workingImage, lmRes.landmarks);
+
+          // Best-effort second landmark pass on the zoomed 1:1 head ROI for crisp eye/mouth accuracy
+          try {
+            const roiLmRes = await detectLandmarksApi(
+              { imageUrl: headRoiCrop.roiImageUrl },
+              controller.signal
+            );
+            if (!roiLmRes.isFallback && roiLmRes.landmarks) {
+              roiLandmarks = roiLmRes.landmarks;
+              detectedLandmarks = mapRoiLandmarksToFull(
+                roiLmRes.landmarks,
+                headRoiCrop.roiBox,
+                lmRes.landmarks
+              );
+            }
+          } catch {
+            // Keep full-image landmarks if ROI refinement call fails
+          }
+          if (!roiLandmarks && detectedLandmarks) {
+            roiLandmarks = mapFullLandmarksToRoi(detectedLandmarks, headRoiCrop.roiBox);
+          }
+        }
+      } catch (lmErr: any) {
+        if (lmErr?.name === 'AbortError') throw lmErr;
+        // Let /api/decompose run its built-in landmark detection fallback
+      }
+
+      const fullW = headRoiCrop?.fullWidth || sourceDims.w || 1024;
+      const fullH = headRoiCrop?.fullHeight || sourceDims.h || 1536;
+      const roiCompositePromises = new Map<string, Promise<string>>();
+
+      const resolvePartImage = (part: RigPart, roiBox?: RectNorm): Promise<string> => {
+        if (!roiBox) return Promise.resolve(part.imageUrl);
+        const cacheKey = `${part.id}::${part.imageUrl.slice(-48)}`;
+        const existing = roiCompositePromises.get(cacheKey);
+        if (existing) return existing;
+        const p = compositeRoiPartToFullCanvas(part.imageUrl, roiBox, fullW, fullH);
+        roiCompositePromises.set(cacheKey, p);
+        return p;
+      };
+
+      const upsertStreamedPart = (part: RigPart) => {
+        setStreamedParts((prev) => {
+          const idx = prev.findIndex((p) => p.id === part.id);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = part;
+            return copy;
+          }
+          return [...prev, part];
+        });
+      };
+
       const result = await decomposeCharacterStreamApi(
         {
-          imageUrl: sourceImageUrl,
+          imageUrl: workingImage,
           mode: engineMode,
           imageSize,
-          removeBgFirst,
+          removeBgFirst: false,
+          aspectRatio: fullAspectRatio,
+          precomputedLandmarks: detectedLandmarks,
+          precomputedHasTwinTails: detectedHasTwinTails,
+          headRoi: headRoiCrop
+            ? {
+                imageUrl: headRoiCrop.roiImageUrl,
+                box: headRoiCrop.roiBox,
+                landmarks: roiLandmarks,
+              }
+            : undefined,
         },
         (ev) => {
           if (ev.step !== undefined && ev.totalSteps) {
@@ -291,33 +413,136 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
             });
           }
           if (ev.part) {
-            setStreamedParts((prev) => {
-              const idx = prev.findIndex((p) => p.id === ev.part!.id);
-              if (idx >= 0) {
-                const copy = [...prev];
-                copy[idx] = ev.part!;
-                return copy;
-              }
-              return [...prev, ev.part!];
-            });
+            const incomingPart = ev.part;
+            const incomingRoiBox = ev.roiBox;
+            if (incomingRoiBox) {
+              void resolvePartImage(incomingPart, incomingRoiBox)
+                .then((fullCanvasUrl) => {
+                  upsertStreamedPart({ ...incomingPart, imageUrl: fullCanvasUrl });
+                })
+                .catch(() => {
+                  upsertStreamedPart(incomingPart);
+                });
+            } else {
+              upsertStreamedPart(incomingPart);
+            }
           }
         },
         controller.signal
       );
 
+      const finalLandmarks = (detectedLandmarks || result.landmarks) as AvatarLandmarks;
+      const partRoiBoxes = result.partRoiBoxes || {};
+
+      // Composite all ROI-extracted parts back onto full canvas first
+      const compositedParts: RigPart[] = await Promise.all(
+        result.parts.map(async (part) => {
+          const roiBox = partRoiBoxes[part.id];
+          if (!roiBox) return part;
+          const fullCanvasUrl = await resolvePartImage(part, roiBox);
+          return { ...part, imageUrl: fullCanvasUrl };
+        })
+      );
+
+      // Step 3: Registration BBox sanity check + at most 1 automatic retry for any misaligned/zoomed part
+      const verifiedParts: RigPart[] = [];
+      let retriedCount = 0;
+
+      for (const part of compositedParts) {
+        const check = await validatePartRegistration(part.imageUrl, part.role, finalLandmarks);
+        if (check.ok) {
+          verifiedParts.push({ ...part, alignmentWarning: undefined });
+          continue;
+        }
+
+        // Automatically retry once with corrective registration instruction (and 1:1 Head ROI if facial role)
+        retriedCount++;
+        setProgress({
+          step: totalSteps,
+          total: totalSteps,
+          message: `检测到「${part.name}」对齐偏差（${check.reason || '比例异常'}），正在自动校正重绘 (${retriedCount})...`,
+        });
+
+        try {
+          let retryRoi = headRoiCrop;
+          if (!retryRoi && isHeadRoiRole(part.role) && shouldUseHeadRoi(finalLandmarks, false)) {
+            retryRoi = await buildHeadRoiCrop(workingImage, finalLandmarks);
+          }
+
+          const useRoiForRetry = Boolean(retryRoi && isHeadRoiRole(part.role));
+          const retryRes = await regeneratePartApi(
+            {
+              sourceImageUrl: useRoiForRetry ? retryRoi!.roiImageUrl : workingImage,
+              role: part.role,
+              landmarks: useRoiForRetry
+                ? mapFullLandmarksToRoi(finalLandmarks, retryRoi!.roiBox)
+                : finalLandmarks,
+              customInstruction: buildRegistrationRetryInstruction(part.role, check),
+              imageSize,
+              aspectRatio: useRoiForRetry ? '1:1' : fullAspectRatio,
+            },
+            controller.signal
+          );
+
+          const retryFullUrl = useRoiForRetry
+            ? await compositeRoiPartToFullCanvas(
+                retryRes.part.imageUrl,
+                retryRoi!.roiBox,
+                fullW,
+                fullH
+              )
+            : retryRes.part.imageUrl;
+
+          const retryCheck = await validatePartRegistration(
+            retryFullUrl,
+            part.role,
+            finalLandmarks
+          );
+
+          const useRetry = retryCheck.ok || retryCheck.score < check.score;
+          const chosenUrl = useRetry ? retryFullUrl : part.imageUrl;
+          const chosenCheck = useRetry ? retryCheck : check;
+          const finalPart: RigPart = {
+            ...part,
+            imageUrl: chosenUrl,
+            alignmentWarning: chosenCheck.ok ? undefined : chosenCheck.reason,
+          };
+          verifiedParts.push(finalPart);
+          upsertStreamedPart(finalPart);
+        } catch (retryErr: any) {
+          if (retryErr?.name === 'AbortError') throw retryErr;
+          verifiedParts.push({
+            ...part,
+            alignmentWarning: check.reason,
+          });
+        }
+      }
+
+      const warnedCount = verifiedParts.filter((p) => p.alignmentWarning).length;
+      setProgress({
+        step: totalSteps,
+        total: totalSteps,
+        message:
+          warnedCount > 0
+            ? `拆件完成（${warnedCount} 个部件仍建议在图层栏手动点重绘）`
+            : retriedCount > 0
+            ? `拆件与自动对齐校正完成！共生成 ${verifiedParts.length} 个像素对齐图层。`
+            : `拆件与自动绑骨完成！共生成 ${verifiedParts.length} 个透明 RGBA Live2D 图层。`,
+      });
+
       const newModel: AvatarModel = {
         id: `nb3-${Date.now()}`,
         name: displayName,
-        sourceImageUrl: result.cleanSourceUrl || sourceImageUrl,
-        width: sourceDims.w,
-        height: sourceDims.h,
-        parts: result.parts,
-        landmarks: result.landmarks as AvatarLandmarks,
+        sourceImageUrl: result.cleanSourceUrl || workingImage,
+        width: fullW,
+        height: fullH,
+        parts: verifiedParts,
+        landmarks: finalLandmarks,
         createdWith: 'nano-banana-3',
         createdAt: Date.now(),
-        modelNote: `由 Nano Banana 3 (${engineMode === 'full-parts' ? '精细逐层拆解' : '原生多层拆解'}) 拆解生成`,
+        modelNote: `由 Nano Banana 3 (${engineMode === 'full-parts' ? '精细逐层拆解' : '原生多层拆解'}${headRoiCrop ? ' · 头部特写对齐' : ''}) 拆解生成`,
       };
-      setStreamedParts(result.parts);
+      setStreamedParts(verifiedParts);
       setCompletedModel(newModel);
       onModelCreated?.(newModel);
     } catch (err: any) {

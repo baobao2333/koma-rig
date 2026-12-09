@@ -89,6 +89,7 @@ export interface RigPart {
   followHead: number; // 0 = body space, 1 = full head space
   source: 'nano-banana-3' | 'local-smart' | 'preset';
   promptHint?: string;
+  alignmentWarning?: string;
 }
 
 export interface AvatarModel {

@@ -1,4 +1,4 @@
-import type { AvatarLandmarks, DecomposeProgressEvent, PartRole, RigPart } from '../types/rig';
+import type { AvatarLandmarks, DecomposeProgressEvent, PartRole, RectNorm, RigPart } from '../types/rig';
 
 export type ApiProviderMode = 'relay' | 'google';
 
@@ -305,16 +305,80 @@ async function ensureImageDataUrl(url: string): Promise<string> {
   });
 }
 
+export async function removeBackgroundApi(
+  payload: {
+    imageUrl: string;
+    imageSize?: '1K' | '2K';
+  },
+  signal?: AbortSignal
+): Promise<{ imageUrl: string }> {
+  const encodedImageUrl = await ensureImageDataUrl(payload.imageUrl);
+  const res = await fetch('/api/remove-background', {
+    method: 'POST',
+    headers: buildHeaders(),
+    body: JSON.stringify({ ...payload, imageUrl: encodedImageUrl }),
+    signal,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || '透明抠图失败');
+  }
+  return data;
+}
+
+export async function detectLandmarksApi(
+  payload: { imageUrl: string },
+  signal?: AbortSignal
+): Promise<{
+  landmarks: AvatarLandmarks;
+  hasTwinTails: boolean;
+  hasLongBackHair: boolean;
+  isFallback?: boolean;
+}> {
+  const encodedImageUrl = await ensureImageDataUrl(payload.imageUrl);
+  const res = await fetch('/api/detect-landmarks', {
+    method: 'POST',
+    headers: buildHeaders(),
+    body: JSON.stringify({ imageUrl: encodedImageUrl }),
+    signal,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || '锚点检测失败');
+  }
+  return data;
+}
+
 export async function decomposeCharacterStreamApi(
   payload: {
     imageUrl: string;
     mode: 'native-layered' | 'full-parts';
     imageSize?: '1K' | '2K';
     removeBgFirst?: boolean;
+    aspectRatio?: string;
+    precomputedLandmarks?: AvatarLandmarks;
+    precomputedHasTwinTails?: boolean;
+    headRoi?: {
+      imageUrl: string;
+      box: RectNorm;
+      landmarks?: AvatarLandmarks;
+    };
   },
-  onEvent: (ev: DecomposeProgressEvent & { parts?: RigPart[]; cleanSourceUrl?: string }) => void,
+  onEvent: (
+    ev: DecomposeProgressEvent & {
+      parts?: RigPart[];
+      cleanSourceUrl?: string;
+      roiBox?: RectNorm;
+      partRoiBoxes?: Record<string, RectNorm>;
+    }
+  ) => void,
   signal?: AbortSignal
-): Promise<{ parts: RigPart[]; landmarks: AvatarLandmarks; cleanSourceUrl: string }> {
+): Promise<{
+  parts: RigPart[];
+  landmarks: AvatarLandmarks;
+  cleanSourceUrl: string;
+  partRoiBoxes?: Record<string, RectNorm>;
+}> {
   const encodedImageUrl = await ensureImageDataUrl(payload.imageUrl);
   const res = await fetch('/api/decompose', {
     method: 'POST',
@@ -339,7 +403,12 @@ export async function decomposeCharacterStreamApi(
 
   const decoder = new TextDecoder();
   let buffer = '';
-  let finalResult: { parts: RigPart[]; landmarks: AvatarLandmarks; cleanSourceUrl: string } | null = null;
+  let finalResult: {
+    parts: RigPart[];
+    landmarks: AvatarLandmarks;
+    cleanSourceUrl: string;
+    partRoiBoxes?: Record<string, RectNorm>;
+  } | null = null;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -365,6 +434,7 @@ export async function decomposeCharacterStreamApi(
           parts: ev.parts,
           landmarks: ev.landmarks,
           cleanSourceUrl: ev.cleanSourceUrl || payload.imageUrl,
+          partRoiBoxes: ev.partRoiBoxes,
         };
       }
     }
@@ -376,18 +446,23 @@ export async function decomposeCharacterStreamApi(
   return finalResult;
 }
 
-export async function regeneratePartApi(payload: {
-  sourceImageUrl: string;
-  role: PartRole;
-  landmarks: AvatarLandmarks;
-  customInstruction?: string;
-  imageSize?: '1K' | '2K';
-}): Promise<{ part: RigPart }> {
+export async function regeneratePartApi(
+  payload: {
+    sourceImageUrl: string;
+    role: PartRole;
+    landmarks: AvatarLandmarks;
+    customInstruction?: string;
+    imageSize?: '1K' | '2K';
+    aspectRatio?: string;
+  },
+  signal?: AbortSignal
+): Promise<{ part: RigPart }> {
   const encodedSourceUrl = await ensureImageDataUrl(payload.sourceImageUrl);
   const res = await fetch('/api/regenerate-part', {
     method: 'POST',
     headers: buildHeaders(),
     body: JSON.stringify({ ...payload, sourceImageUrl: encodedSourceUrl }),
+    signal,
   });
   const data = await res.json();
   if (!res.ok) {
