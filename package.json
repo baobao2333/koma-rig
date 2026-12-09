@@ -1,0 +1,56 @@
+{
+  "name": "koma-rig",
+  "version": "1.0.0",
+  "description": "AI-powered 2D illustration layer decomposition, real-time Live2D-style rigging, physics stage, and rig bundle export studio.",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c magenta,cyan \"tsx watch server/index.ts\" \"vite\"",
+    "dev:api": "tsx watch server/index.ts",
+    "dev:web": "vite",
+    "start": "tsx server/index.ts",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "typecheck": "tsc --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haskaomni/koma-rig.git"
+  },
+  "homepage": "https://github.com/haskaomni/koma-rig#readme",
+  "keywords": [
+    "koma-rig",
+    "2d-rigging",
+    "live2d",
+    "vtuber",
+    "gemini",
+    "nano-banana",
+    "anime",
+    "mesh-deformation"
+  ],
+  "author": "haskaomni",
+  "license": "MIT",
+  "dependencies": {
+    "@google/genai": "^3.8.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jszip": "^3.10.2",
+    "lucide-react": "^1.89.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

@@ -1,0 +1,205 @@
+<div align="center">
+
+# KomaRig
+
+**AI 2D 插画自动拆件与实时绑骨工作台**  
+*AI-Powered 2D Character Layer Decomposition, Real-Time Rigging & Physics Workbench*
+
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![Gemini](https://img.shields.io/badge/Model-Gemini_Nano_Banana_3-4285F4?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](./LICENSE)
+
+<br />
+
+![KomaRig Main Studio](./docs/screenshots/hero-studio.png)
+
+</div>
+
+---
+
+## 简介
+
+**KomaRig**（名称源自日语动画术语「コマ *koma*」与骨骼绑定 *Rig*）是一款面向二次元立绘与虚拟形象创作者的开源 Web 工作台。
+
+只需上传一张静态 2D 角色插画——或直接用提示词生成透明底立绘——KomaRig 即可调用 **Gemini Nano Banana 3** 自动完成像素级对齐的 RGBA 图层拆件（头发、双马尾、脸部基底、眼白/瞳孔、闭眼与口型差分、眉毛、身体等），并在浏览器内通过实时网格变形（Mesh Deformation）与弹簧物理引擎驱动，最终一键导出结构化绑骨资产包。
+
+> **免 API Key 即可体验**：内置 13 层预拆件演示模型「樱井·哥特双马尾」以及本地轮廓快速拆件引擎，克隆运行后即可直接体验追踪、表情、物理摇晃与网格校准。
+
+---
+
+## 核心特性
+
+* **AI 角色生成与智能拆件**
+  * 支持本地上传 / 拖拽 / 剪贴板粘贴（`Ctrl+V` / `⌘V`）人物立绘，或通过提示词直接生成透明底角色。
+  * 提供三种拆件模式：
+    1. **Nano Banana 3 原生多层拆解**（推荐·极速）：自动拆分后发、身体、脸部、前刘海及闭眼/张嘴差分。
+    2. **Nano Banana 3 精细全部件逐层拆解**（高精度·11 层）：像素 1:1 对齐并自动补全遮挡区域。
+    3. **本地轮廓快速拆件**（免 API Key）：纯前端快速识别角色轮廓与颈部位置并绑定基础物理摆动。
+* **实时 2.5D 网格变形与物理驱动舞台**
+  * 头部三轴转动（`AngleX / AngleY / AngleZ`）、视线追踪、自动眨眼、自然呼吸、鼠标拖拽跟随与点击跳跃回弹。
+  * 弹簧摆动物理引擎（双马尾/长发惯性、微风扰动、躯干重心与晃动）。
+  * 内置 **通常 / 傲娇 / 害羞 / 眨眼 / 惊讶 / 晚安** 等表情预设与 **点头 / 歪头 / 说话 / 微风 / 跳跃** 动作预设。
+  * 4 种专业画板背景一键切换：**暖画纸**、**透明棋盘格**、**OBS 绿幕**、**墨暗舞台**。
+* **可视化锚点校准与图层管理**
+  * 实时显示每个部件的变形网格（Mesh Wireframe），支持悬停图层高亮对应网格。
+  * 交互式拖拽校准双眼、头部中心、嘴部、颈部枢纽、左右发根与胸部物理点。
+  * 支持单部件显隐控制、深度/层级查看，以及调用 AI 对单个部件进行定向重绘修复。
+* **标准资产包导出**
+  * 一键导出 `.zip` 资产包，包含完整 `rig.model.json`（层级、深度、轴心、锚点、网格密度）与所有按 `zIndex` 排序的透明 RGBA PNG 部件。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="./docs/screenshots/mesh-calibration.png" alt="网格变形与锚点校准" />
+      <p align="center"><b>实时网格变形与可视化锚点校准</b></p>
+    </td>
+    <td width="50%">
+      <img src="./docs/screenshots/ink-stage.png" alt="墨暗舞台与表情预设" />
+      <p align="center"><b>墨暗舞台背景 · 害羞表情与参数检视器</b></p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <img src="./docs/screenshots/ai-creator.png" alt="AI 角色生成与拆件工坊" />
+      <p align="center"><b>AI 角色生成 & 三模式自动拆件工坊</b></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 快速开始
+
+### 环境要求
+
+* Node.js `>= 20`
+* npm `>= 10`
+
+### 1. 克隆并安装依赖
+
+```bash
+git clone https://github.com/haskaomni/koma-rig.git
+cd koma-rig
+npm install
+```
+
+### 2. 配置环境变量（可选）
+
+你可以直接在网页右上角的 **「API 设置」** 弹窗中填写密钥，也可以通过 `.env` 在服务端统一配置：
+
+```bash
+cp .env.example .env
+```
+
+按需编辑 `.env`：
+
+```env
+# 渠道选择：relay（OpenRouter / 兼容 OpenAI 协议中转站）或 google（Google 官方 Gemini API）
+API_PROVIDER=relay
+
+# 选项 1：第三方中转 / OpenRouter
+API_BASE_URL=https://openrouter.ai/api/v1
+RELAY_API_KEY=your_relay_api_key
+
+# 选项 2：Google 官方 Gemini API (https://aistudio.google.com/apikey)
+GEMINI_API_KEY=your_gemini_api_key
+
+# 可选：自定义图像与视觉模型 ID
+IMAGE_MODEL=
+VISION_MODEL=
+
+# 服务端端口（开发模式 Vite 默认代理到 3001，生产模式默认使用 PORT）
+PORT=3001
+```
+
+### 3. 启动开发服务器
+
+```bash
+npm run dev
+```
+
+启动后访问前端开发地址（默认 `http://localhost:5173`），后端 API 服务运行在 `http://localhost:3001`。
+
+### 4. 构建与生产运行
+
+```bash
+npm run build
+npm start
+```
+
+生产模式下，Express 会直接托管 `dist/` 静态资源并挂载 `/api/*` 接口（可通过 `--port 9000` 或环境变量 `PORT` 指定端口）。
+
+---
+
+## 导出资产包格式
+
+点击右上角 **「导出部件」** 后，将生成一个 `<角色名>_parts.zip` 压缩包：
+
+```text
+<avatar_name>_parts.zip
+├── rig.model.json          # KomaRig 绑骨描述文件（schema: komarig/v1）
+├── source.png              # 原始透明底角色立绘
+└── parts/
+    ├── 14_twin_tail_l.png  # 按 zIndex 编号排序的透明 RGBA 部件层
+    ├── 15_twin_tail_r.png
+    ├── 25_body.png
+    ├── 40_head_base.png
+    └── ...
+```
+
+`rig.model.json` 包含画布尺寸、面部与物理锚点坐标（`landmarks`），以及每个部件的 `zIndex`、`depth`、`pivot`、`followHead`、`physicsWeight`、`meshCols` / `meshRows` 等元数据，方便二次开发或导入其他 2D 渲染管线。
+
+---
+
+## 项目结构
+
+```text
+koma-rig/
+├── docs/screenshots/          # README 展示截图
+├── public/presets/sakura/     # 内置 13 层预拆件演示角色素材
+├── server/
+│   ├── index.ts               # Express API 服务（含 SSE 流式拆件推送与静态托管）
+│   └── nanoBanana.ts          # Gemini 官方 SDK 与 OpenAI/OpenRouter 兼容中转适配层
+├── src/
+│   ├── components/
+│   │   ├── Live2DStage.tsx    # 交互式 Canvas 绑骨舞台与锚点拖拽校准
+│   │   ├── PartsLayerRail.tsx # 左侧部件图层栈（显隐、高亮、单件重绘）
+│   │   ├── ParamSidebar.tsx   # 右侧骨骼/表情/物理参数检视器
+│   │   ├── CreatorModal.tsx   # AI 立绘生成与三模式拆件向导
+│   │   └── ApiSettingsModal.tsx # 多渠道 API 配置与连通性测试弹窗
+│   ├── engine/
+│   │   ├── live2dRenderer.ts  # 实时 2.5D 网格细分变形渲染器
+│   │   ├── physics.ts         # 头发/躯干弹簧物理与呼吸、眨眼驱动
+│   │   ├── localDecomposer.ts # 本地免 API Key 轮廓快速拆件引擎
+│   │   ├── presets.ts         # 表情、动作与提示词预设
+│   │   └── defaultPreset.ts   # 内置「樱井·哥特双马尾」演示模型配置
+│   ├── services/api.ts        # 前端 API 客户端与本地多渠道配置管理
+│   ├── types/rig.ts           # 核心类型定义
+│   └── utils/exporter.ts      # JSZip 绑骨资产包导出器
+├── .env.example
+├── index.html
+├── package.json
+└── vite.config.ts
+```
+
+---
+
+## 技术栈
+
+* **前端**：React 19 · TypeScript · Vite 8 · Tailwind CSS 4 · Lucide Icons · JSZip
+* **渲染与物理**：HTML5 Canvas 2D 网格三角剖分变形 + 弹簧阻尼物理引擎
+* **后端**：Express 5 · Server-Sent Events (SSE) · `@google/genai`
+
+---
+
+## 开源协议与声明
+
+* 本项目基于 [MIT License](./LICENSE) 开源。
+* *Live2D* 为 Live2D Inc. 的注册商标。KomaRig 是一个独立的开源 2D 拆件与类 Live2D 实时绑骨工作台，与 Live2D Inc. 无任何关联。
