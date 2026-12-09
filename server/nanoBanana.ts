@@ -62,10 +62,12 @@ export function resolveEffectiveModels(cfg: ProviderConfig): {
   };
 }
 
-function createGeminiClient(cfg: ProviderConfig): GoogleGenAI {
+function createGeminiClient(cfg: ProviderConfig, apiVersion?: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey: cfg.apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
+      ...(apiVersion ? { apiVersion } : {}),
       timeout: 300_000,
     },
   });
@@ -536,6 +538,8 @@ async function invokeImageModel(
 
   if (resolved.protocol === 'gemini') {
     const ai = createGeminiClient(cfg);
+    // `response_format.mime_type: "image/png"` + `background: "transparent"` on Interactions API requires v1beta.
+    const interactionsAi = createGeminiClient(cfg, 'v1beta');
 
     try {
       const input: any = args.inputImage
@@ -559,7 +563,7 @@ async function invokeImageModel(
         responseFormat.aspect_ratio = args.aspectRatio;
       }
 
-      const interaction = await (ai.interactions as any).create({
+      const interaction = await (interactionsAi.interactions as any).create({
         model: resolved.imageModel,
         input,
         response_format: responseFormat,
