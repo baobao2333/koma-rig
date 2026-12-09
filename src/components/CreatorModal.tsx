@@ -405,10 +405,10 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSourceImageUrl('/presets/sakura/full.png');
-                        setSourceDims({ w: 864, h: 1152 });
+                        setSourceImageUrl('/presets/lily/full.png');
+                        setSourceDims({ w: 1024, h: 1024 });
                         setRemoveBgFirst(false);
-                        setCharacterName('樱井·哥特双马尾');
+                        setCharacterName('星花·百合礼服');
                       }}
                       className="rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] hover:border-[#254EDB]/50 hover:text-[#254EDB] px-3 py-1 text-[11px] font-medium text-[#4C4843] transition cursor-pointer"
                     >
