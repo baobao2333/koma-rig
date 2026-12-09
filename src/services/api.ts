@@ -7,6 +7,7 @@ export interface ApiConnectionConfig {
   apiKey: string;
   baseUrl: string;
   imageModel: string;
+  layerModel: string;
   visionModel: string;
 }
 
@@ -14,6 +15,7 @@ export interface RelayProfile {
   apiKey: string;
   baseUrl: string;
   imageModel: string;
+  layerModel: string;
   visionModel: string;
 }
 
@@ -37,12 +39,14 @@ export const RELAY_PRESETS = [
   {
     label: 'VibeShell（默认）',
     baseUrl: 'https://vibeshell.ai/v1',
+    layerModel: 'google/nano-banana-3-layer-decomposition',
     imageModel: 'google/gemini-nano-banana-3',
     visionModel: 'google/gemini-3.8-flash',
   },
   {
     label: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
+    layerModel: '',
     imageModel: 'google/gemini-nano-banana-3',
     visionModel: 'google/gemini-3.8-flash',
   },
@@ -54,6 +58,7 @@ export const PROVIDER_DEFAULTS: Record<
     label: string;
     shortLabel: string;
     baseUrl: string;
+    layerModel: string;
     imageModel: string;
     visionModel: string;
     keyUrl: string;
@@ -67,18 +72,20 @@ export const PROVIDER_DEFAULTS: Record<
     label: '第三方中转（兼容 OpenRouter）',
     shortLabel: '第三方中转',
     baseUrl: 'https://vibeshell.ai/v1',
+    layerModel: 'google/nano-banana-3-layer-decomposition',
     imageModel: 'google/gemini-nano-banana-3',
     visionModel: 'google/gemini-3.8-flash',
     keyUrl: 'https://vibeshell.ai/relay/',
     keyUrlLabel: '获取 VibeShell Key',
     keyPlaceholder: 'sk-vs-... 或 sk-or-v1-...',
     baseUrlPlaceholder: 'https://vibeshell.ai/v1',
-    desc: '默认接入 VibeShell 中转站（https://vibeshell.ai/v1），完全兼容 OpenRouter 及标准 OpenAI 图像/对话协议（/v1/images/generations 与 /v1/chat/completions），国内访问更稳。',
+    desc: '默认接入 VibeShell 中转站（https://vibeshell.ai/v1），使用 google/nano-banana-3-layer-decomposition 进行原生多图层拆解，配合 google/gemini-nano-banana-3 生成立绘与闭眼/张嘴差分；也兼容 OpenRouter 及其他中转站（不支持拆层模型时自动回退）。',
   },
   google: {
     label: 'Google 官方 Gemini API',
     shortLabel: 'Google官方',
     baseUrl: 'https://generativelanguage.googleapis.com',
+    layerModel: '',
     imageModel: 'gemini-nano-banana-3',
     visionModel: 'gemini-3.8-flash',
     keyUrl: 'https://aistudio.google.com/apikey',
@@ -95,6 +102,7 @@ export function getDefaultProfiles(): StoredApiProfiles {
     relay: {
       apiKey: '',
       baseUrl: PROVIDER_DEFAULTS.relay.baseUrl,
+      layerModel: PROVIDER_DEFAULTS.relay.layerModel,
       imageModel: PROVIDER_DEFAULTS.relay.imageModel,
       visionModel: PROVIDER_DEFAULTS.relay.visionModel,
     },
@@ -112,14 +120,22 @@ export function getStoredApiProfiles(): StoredApiProfiles {
     const raw = localStorage.getItem(PROFILES_STORAGE);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const relayBaseUrl =
+        typeof parsed?.relay?.baseUrl === 'string' && parsed.relay.baseUrl.trim()
+          ? parsed.relay.baseUrl
+          : defaults.relay.baseUrl;
+      const relayLayerModel =
+        typeof parsed?.relay?.layerModel === 'string'
+          ? parsed.relay.layerModel
+          : relayBaseUrl.includes('vibeshell.ai')
+          ? defaults.relay.layerModel
+          : '';
       return {
         activeProvider: parsed?.activeProvider === 'google' ? 'google' : 'relay',
         relay: {
           apiKey: typeof parsed?.relay?.apiKey === 'string' ? parsed.relay.apiKey : '',
-          baseUrl:
-            typeof parsed?.relay?.baseUrl === 'string' && parsed.relay.baseUrl.trim()
-              ? parsed.relay.baseUrl
-              : defaults.relay.baseUrl,
+          baseUrl: relayBaseUrl,
+          layerModel: relayLayerModel,
           imageModel:
             typeof parsed?.relay?.imageModel === 'string' && parsed.relay.imageModel.trim()
               ? parsed.relay.imageModel
@@ -188,6 +204,7 @@ export function setStoredApiProfiles(profiles: StoredApiProfiles): void {
       relay: {
         apiKey: profiles.relay.apiKey.trim(),
         baseUrl: profiles.relay.baseUrl.trim() || defaults.relay.baseUrl,
+        layerModel: (profiles.relay.layerModel ?? '').trim(),
         imageModel: profiles.relay.imageModel.trim() || defaults.relay.imageModel,
         visionModel: profiles.relay.visionModel.trim() || defaults.relay.visionModel,
       },
@@ -210,6 +227,7 @@ export function getActiveApiConfig(profiles?: StoredApiProfiles): ApiConnectionC
       provider: 'google',
       apiKey: p.google.apiKey,
       baseUrl: PROVIDER_DEFAULTS.google.baseUrl,
+      layerModel: '',
       imageModel: p.google.imageModel,
       visionModel: p.google.visionModel,
     };
@@ -218,6 +236,7 @@ export function getActiveApiConfig(profiles?: StoredApiProfiles): ApiConnectionC
     provider: 'relay',
     apiKey: p.relay.apiKey,
     baseUrl: p.relay.baseUrl,
+    layerModel: p.relay.layerModel ?? '',
     imageModel: p.relay.imageModel,
     visionModel: p.relay.visionModel,
   };
@@ -235,6 +254,7 @@ function buildHeaders(override?: ApiConnectionConfig): HeadersInit {
   };
   if (cfg.apiKey.trim()) headers['x-api-key'] = cfg.apiKey.trim();
   if (cfg.baseUrl.trim()) headers['x-api-base-url'] = cfg.baseUrl.trim();
+  if (cfg.layerModel?.trim()) headers['x-layer-model'] = cfg.layerModel.trim();
   if (cfg.imageModel.trim()) headers['x-image-model'] = cfg.imageModel.trim();
   if (cfg.visionModel.trim()) headers['x-vision-model'] = cfg.visionModel.trim();
   return headers;
@@ -244,6 +264,7 @@ export interface HealthResponse {
   ok: boolean;
   provider: ApiProviderMode;
   model: string;
+  layerModel?: string | null;
   visionModel: string;
   hasServerKey: boolean;
   hasKey: boolean;
@@ -259,6 +280,7 @@ export async function testConnectionApi(cfg: ApiConnectionConfig): Promise<{
   ok: boolean;
   provider: ApiProviderMode;
   imageModel: string;
+  layerModel?: string | null;
   visionModel: string;
   latencyMs: number;
   message: string;

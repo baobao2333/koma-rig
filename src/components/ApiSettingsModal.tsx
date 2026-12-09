@@ -84,9 +84,12 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     try {
       const activeCfg = getActiveApiConfig(profiles);
       const res = await testConnectionApi(activeCfg);
+      const modelSummary = res.layerModel
+        ? `拆层模型: ${res.layerModel} · 图像模型: ${res.imageModel}`
+        : `图像模型: ${res.imageModel}`;
       setTestResult({
         ok: true,
-        msg: `${res.message} · 图像模型: ${res.imageModel}`,
+        msg: `${res.message} · ${modelSummary}`,
       });
     } catch (err: any) {
       setTestResult({
@@ -251,6 +254,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                               relay: {
                                 ...p.relay,
                                 baseUrl: preset.baseUrl,
+                                layerModel: preset.layerModel,
                                 imageModel: preset.imageModel,
                                 visionModel: preset.visionModel,
                               },
@@ -281,7 +285,8 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                   className="w-full rounded-xl border border-[#DCD6C9] bg-[#FAF8F4] px-3.5 py-2.5 text-xs font-mono-num text-[#1A1917] placeholder:text-[#9E978D] focus:border-[#254EDB] focus:bg-white focus:outline-none"
                 />
                 <p className="text-[10.5px] text-[#7A746C]">
-                  兼容 <code className="text-[#254EDB]">/v1/images/generations</code> 与{' '}
+                  兼容 <code className="text-[#254EDB]">/v1/images/edits</code>（原生多图层拆解）、
+                  <code className="text-[#254EDB]">/v1/images/generations</code> 与{' '}
                   <code className="text-[#254EDB]">/v1/chat/completions</code>，支持{' '}
                   <code className="text-[#1A1917]">https://vibeshell.ai/v1</code>、
                   <code className="text-[#1A1917]">https://openrouter.ai/api/v1</code> 及任意 OpenRouter 兼容中转站。
@@ -331,46 +336,79 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAdvanced((v) => !v)}
-                  className="w-full py-1 flex items-center justify-between text-xs font-semibold text-[#4C4843] hover:text-[#1A1917] transition cursor-pointer"
+                  className="w-full py-1 flex items-center justify-between gap-2 text-xs font-semibold text-[#4C4843] hover:text-[#1A1917] transition cursor-pointer"
                 >
-                  <span>中转站模型名称（当前：{profiles.relay.imageModel}）</span>
-                  {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  <span className="truncate text-left">
+                    中转站模型配置（拆层：
+                    {profiles.relay.layerModel ||
+                      (profiles.relay.baseUrl.includes('vibeshell.ai')
+                        ? 'google/nano-banana-3-layer-decomposition'
+                        : '回退图像模型')}
+                    ）
+                  </span>
+                  {showAdvanced ? (
+                    <ChevronUp className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 shrink-0" />
+                  )}
                 </button>
                 {showAdvanced && (
-                  <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="mt-2 space-y-2.5">
                     <div className="space-y-1">
-                      <label className="text-[11px] font-medium text-[#5D5851]">
-                        图像生成 / 拆件模型 ID
+                      <label className="text-[11px] font-medium text-[#5D5851] flex items-center justify-between gap-2">
+                        <span>多图层拆解专用模型 ID（Layer Decomposition）</span>
+                        <span className="text-[10px] text-[#8C867D] font-normal">
+                          可选 · 不支持时自动回退
+                        </span>
                       </label>
                       <input
                         type="text"
-                        value={profiles.relay.imageModel}
+                        value={profiles.relay.layerModel}
                         onChange={(e) =>
                           setProfiles((p) => ({
                             ...p,
-                            relay: { ...p.relay, imageModel: e.target.value },
+                            relay: { ...p.relay, layerModel: e.target.value },
                           }))
                         }
-                        placeholder="google/gemini-nano-banana-3"
+                        placeholder="google/nano-banana-3-layer-decomposition"
                         className="w-full rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-mono-num text-[#1A1917] focus:border-[#254EDB] focus:bg-white focus:outline-none"
                       />
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-medium text-[#5D5851]">
-                        锚点识别视觉模型 ID
-                      </label>
-                      <input
-                        type="text"
-                        value={profiles.relay.visionModel}
-                        onChange={(e) =>
-                          setProfiles((p) => ({
-                            ...p,
-                            relay: { ...p.relay, visionModel: e.target.value },
-                          }))
-                        }
-                        placeholder="google/gemini-3.8-flash"
-                        className="w-full rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-mono-num text-[#1A1917] focus:border-[#254EDB] focus:bg-white focus:outline-none"
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-[#5D5851]">
+                          立绘生成 / 表情差分模型 ID
+                        </label>
+                        <input
+                          type="text"
+                          value={profiles.relay.imageModel}
+                          onChange={(e) =>
+                            setProfiles((p) => ({
+                              ...p,
+                              relay: { ...p.relay, imageModel: e.target.value },
+                            }))
+                          }
+                          placeholder="google/gemini-nano-banana-3"
+                          className="w-full rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-mono-num text-[#1A1917] focus:border-[#254EDB] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-[#5D5851]">
+                          锚点识别视觉模型 ID
+                        </label>
+                        <input
+                          type="text"
+                          value={profiles.relay.visionModel}
+                          onChange={(e) =>
+                            setProfiles((p) => ({
+                              ...p,
+                              relay: { ...p.relay, visionModel: e.target.value },
+                            }))
+                          }
+                          placeholder="google/gemini-3.8-flash"
+                          className="w-full rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-mono-num text-[#1A1917] focus:border-[#254EDB] focus:bg-white focus:outline-none"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}

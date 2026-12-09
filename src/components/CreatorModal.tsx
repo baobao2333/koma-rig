@@ -607,7 +607,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
               <h2 className="text-[15px] font-bold text-[#1A1917] flex items-center gap-2">
                 Nano Banana 3 角色生成 &amp; Live2D 自动拆件工坊
                 <span className="rounded bg-[#254EDB]/10 border border-[#254EDB]/20 px-2 py-0.5 text-[10px] font-mono-num font-semibold text-[#254EDB]">
-                  gemini-nano-banana-3
+                  nano-banana-3-layer-decomposition
                 </span>
               </h2>
               <p className="text-xs text-[#6D675F] mt-0.5">

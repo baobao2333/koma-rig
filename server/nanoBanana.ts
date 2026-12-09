@@ -874,6 +874,7 @@ export async function testProviderConnection(cfg: ProviderConfig): Promise<{
   ok: boolean;
   provider: ApiProviderMode;
   imageModel: string;
+  layerModel: string | null;
   visionModel: string;
   latencyMs: number;
   message: string;
@@ -888,6 +889,7 @@ export async function testProviderConnection(cfg: ProviderConfig): Promise<{
       ok: true,
       provider: cfg.provider,
       imageModel: resolved.imageModel,
+      layerModel: resolved.layerModel,
       visionModel: resolved.visionModel,
       latencyMs,
       message: `连接成功 (${latencyMs}ms)`,
@@ -910,6 +912,7 @@ export async function testProviderConnection(cfg: ProviderConfig): Promise<{
           ok: true,
           provider: cfg.provider,
           imageModel: resolved.imageModel,
+          layerModel: resolved.layerModel,
           visionModel: resolved.visionModel,
           latencyMs,
           message: `中转站鉴权通过 (${latencyMs}ms · /models 连通正常)`,
@@ -1191,7 +1194,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 16,
       meshRows: 16,
       getPivot: (l) => l.headPivot,
-      prompt: `Paint the COMPLETE, 100% SOLID neck, collar/choker, shoulders, outfit, arms, and body as a standalone Live2D rigging layer. Remove the head, face, and ALL hair strands. CRITICAL SOLID FILL — ZERO HAIR CUTOUTS: Completely reconstruct and paint solid skin, shoulders, collar, chest, sleeves, and clothing fabric underneath every area where hair locks, twin-tails, or back hair overlapped (ZERO transparent cutouts or hair-shaped holes). LIVE2D NECK-PLUG REQUIREMENT: Extend the neck cylinder cleanly upward by ~25% into the hidden jaw area with a smooth rounded skin top (shaded like a Live2D neck joint) so the head can tilt and nod ±30° without ever revealing a neck gap. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, 100% SOLID neck, collar/choker, shoulders, outfit, arms, and body as a standalone Live2D rigging layer. Remove the head, face, and ALL hair strands. CRITICAL SOLID FILL — ZERO HAIR CUTOUTS: Completely reconstruct and paint solid skin, shoulders, collar, chest, sleeves, and clothing fabric underneath every area where hair locks, twin-tails, or back hair overlapped (ZERO transparent cutouts or hair-shaped holes). CRITICAL LIVE2D TALL NECK-PLUG REQUIREMENT: Do NOT stop the neck short at the chin line! Extend the neck cylinder substantially upward by ~50% (well past the original chin height up into the hidden lower-face / mouth-level area behind where the head sits) with a smooth rounded dome skin cap and gentle matching neck shading, so the head can tilt, turn, and nod ±30° over the neck plug without ever detaching or exposing a gap. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'head_base',
@@ -1204,7 +1207,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 16,
       meshRows: 16,
       getPivot: (l) => l.headPivot,
-      prompt: `Paint the COMPLETE, 100% SOLID bald oval head and face skin base (full upper forehead/crown silhouette, temples, cheeks, ears, jawline, chin, subtle nose dot and cheek blush) as a standalone Live2D base head layer. CRITICAL SOLID FILL — ZERO CUTOUTS: Remove front bangs, side hair, eyes, eyebrows, mouth, body, and back hair — and solidly fill the ENTIRE forehead, eye sockets, and mouth area with smooth, seamless matching skin tone (ZERO transparent holes or bangs-shaped cutouts anywhere inside the oval head!). LIVE2D JAWLINE REQUIREMENT: Cut cleanly along the bottom chin/jawline and COMPLETELY REMOVE the neck below the chin (the neck belongs strictly to the separate body layer). ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, 100% SOLID bald oval head and face skin base (full upper forehead/crown silhouette, temples, cheeks, ears, crisp V-shaped jawline and chin, subtle nose dot and cheek blush) as a standalone Live2D base head layer. CRITICAL SOLID FILL — ZERO CUTOUTS: Remove front bangs, side hair, eyes, eyebrows, mouth, body, and back hair — and solidly fill the ENTIRE forehead, eye sockets, and mouth area with smooth, seamless matching skin tone (ZERO transparent holes or bangs-shaped cutouts anywhere inside the oval head!). CRITICAL ZERO-NECK JAWLINE REQUIREMENT: Terminate razor-cleanly right along the bottom chin and jawline outline — leave ABSOLUTELY ZERO neck skin, ZERO neck stump, ZERO throat shadow, and ZERO collar pixels anywhere below the chin line (100% transparent immediately beneath the jawline, because the entire elongated neck belongs strictly to the separate body layer so head tilt/turn never causes double-neck shearing). ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'eye_l',
@@ -1329,8 +1332,8 @@ async function extractHeadBaseViaNativeMultiLayer(
     const promptLines = [
       'Decompose this anime portrait into 4 pixel-registered, 100% SOLID full-canvas transparent RGBA PNG layers at the EXACT same 1:1 scale, framing, and pixel coordinates as the input image (DO NOT zoom, DO NOT crop, DO NOT recenter, DO NOT enlarge any layer):',
       'Layer 1 (Back Hair): Complete solid back hair and twin-tails behind the head and shoulders.',
-      'Layer 2 (Body & Outfit): Complete solid neck, collar, shoulders, and outfit body with head and hair removed.',
-      'Layer 3 (Bald Head Base): Complete 100% SOLID bald oval head & face skin silhouette ONLY (forehead, temples, cheeks, ears, jawline, chin, subtle nose dot and cheek blush) — cleanly remove eyes, eyebrows, mouth, front bangs, hair, and neck below the chin, smoothly filling matching skin across the forehead and face at the EXACT same head size and position as the input.',
+      'Layer 2 (Body & Outfit): Complete solid elongated neck (TALL LIVE2D NECK-PLUG: extend the neck cylinder upward by ~50% well past the chin into the hidden lower-face area with a smooth rounded dome top), collar, shoulders, and outfit body with head and hair removed.',
+      'Layer 3 (Bald Head Base): Complete 100% SOLID bald oval head & face skin silhouette ONLY (forehead, temples, cheeks, ears, crisp jawline and chin, subtle nose dot and cheek blush) — cleanly remove eyes, eyebrows, mouth, front bangs, and hair; ZERO NECK BELOW CHIN: cut razor-clean right at the bottom jawline/chin outline with ZERO neck stump or throat shadow below the chin (100% transparent immediately beneath the chin line).',
       'Layer 4 (Front Hair): Complete solid front hair bangs, headpiece, and cheek-framing side locks only.',
       AMODAL_SOLID_RULE,
       ALIGNMENT_GUARD,
@@ -1557,8 +1560,8 @@ export async function decomposeCharacterPipeline(
     const coreRoles: PartRole[] = ['back_hair', 'body', 'head_base', 'front_hair'];
     const coreLayerDescriptions = [
       'COMPLETE SOLID curtain of ALL back hair & side twin-tails hanging behind the head, neck, and torso — fill the entire center behind the head and body with continuous solid hair strands and inner shadow (ZERO hollow head/body-shaped cutout hole).',
-      'COMPLETE SOLID neck (extended cleanly upward into a smooth rounded Live2D neck plug behind the jaw), collar/choker ribbon, shoulders, outfit, arms, and body with head and ALL hair removed (ZERO hair-shaped cutouts).',
-      'COMPLETE SOLID oval head and face keeping the character’s open eyes, eyebrows, nose, cheek blush, ears, and neutral closed mouth intact, removing ONLY front bangs, hair, and neck below the chin — smoothly fill matching skin across the forehead behind removed bangs at the EXACT original scale and position.',
+      'COMPLETE SOLID body & outfit with an ELONGATED LIVE2D NECK PLUG: extend the neck cylinder substantially upward by ~50% past the original chin height (smooth rounded dome skin top reaching behind the lower face so tilting/nodding the head ±30° never leaves a gap), plus collar/choker ribbon, shoulders, outfit, and arms with head and ALL hair removed (ZERO hair-shaped cutouts).',
+      'COMPLETE SOLID oval head and face keeping the character’s open eyes, eyebrows, nose, cheek blush, ears, and neutral closed mouth intact, removing front bangs and hair, and cutting RAZOR-CLEAN along the bottom jawline/chin outline with ZERO neck skin, ZERO neck stump, and ZERO throat shadow below the chin (100% transparent immediately beneath the chin line).',
       'COMPLETE SOLID front hair bangs, crown top hair, headpiece/hairpins, and face-framing side cheek locks ONLY (NO collar ribbon, NO body, NO face, NO back hair).',
     ];
     const coreMultiPrompt = [
@@ -1729,18 +1732,18 @@ export async function decomposeCharacterPipeline(
             'COMPLETE SOLID rear back hair curtain hanging behind the head, neck, and shoulders — fill the entire center behind the head and body with continuous solid hair strands and inner shadow (ZERO hollow cutout hole; exclude side twin-tails, body, face, and front bangs).',
             'LEFT-SIDE twin-tail / long side hair bundle and its left hair tie/ribbon ONLY (on the left half of the image), solidly reconstructing strands hidden behind shoulders or arms.',
             'RIGHT-SIDE twin-tail / long side hair bundle and its right hair tie/ribbon ONLY (on the right half of the image), solidly reconstructing strands hidden behind shoulders or arms.',
-            'COMPLETE SOLID neck (extended cleanly upward into a smooth rounded Live2D neck plug behind the jaw), collar/choker ribbon, shoulders, outfit, arms, and body with head and ALL hair removed (ZERO hair-shaped cutouts).',
+            'COMPLETE SOLID body & outfit with an ELONGATED LIVE2D NECK PLUG: extend the neck cylinder substantially upward by ~50% well past the original chin height into the hidden lower-face region (smooth rounded dome skin top, soft vertical shading, so tilting/nodding the head ±30° never detaches or exposes a gap), plus collar/choker ribbon, shoulders, outfit, arms, and body with head and ALL hair removed (ZERO hair-shaped cutouts).',
             'COMPLETE SOLID front hair bangs, crown top hair, headpiece/flowers, and face-framing cheek locks ONLY (NO collar ribbon, NO body, NO face, NO back hair, NO rear twin-tails).',
           ]
         : [
             'COMPLETE SOLID rear back hair curtain hanging behind the head, neck, and shoulders — fill the entire center behind the head and body with continuous solid hair strands and inner shadow (ZERO hollow cutout hole).',
-            'COMPLETE SOLID neck (extended cleanly upward into a smooth rounded Live2D neck plug behind the jaw), collar/choker ribbon, shoulders, outfit, arms, and body with head and ALL hair removed (ZERO hair-shaped cutouts).',
+            'COMPLETE SOLID body & outfit with an ELONGATED LIVE2D NECK PLUG: extend the neck cylinder substantially upward by ~50% well past the original chin height into the hidden lower-face region (smooth rounded dome skin top, soft vertical shading, so tilting/nodding the head ±30° never detaches or exposes a gap), plus collar/choker ribbon, shoulders, outfit, arms, and body with head and ALL hair removed (ZERO hair-shaped cutouts).',
             'COMPLETE SOLID front hair bangs, crown top hair, headpiece/flowers, and face-framing cheek locks ONLY (NO collar ribbon, NO body, NO face, NO back hair).',
           ];
 
       const facialRoles: PartRole[] = ['head_base', 'eye_l', 'eye_r', 'eyebrows', 'mouth'];
       const facialDescriptions: string[] = [
-        'COMPLETE 100% SOLID bald oval head & face skin base ONLY (smooth forehead, temples, cheeks, ears, jawline, chin, subtle nose dot and cheek blush) — NO eyes, NO eyebrows, NO mouth, NO bangs/hair, NO neck below chin.',
+        'COMPLETE 100% SOLID bald oval head & face skin base ONLY (smooth forehead, temples, cheeks, ears, crisp V-shaped jawline and chin, subtle nose dot and cheek blush) — NO eyes, NO eyebrows, NO mouth, NO bangs/hair; CRITICAL ZERO-NECK RULE: cut razor-clean strictly along the bottom jawline & chin contour with ABSOLUTELY ZERO neck skin, ZERO neck stump, and ZERO throat shadow hanging below the chin (100% transparent immediately beneath the chin line).',
         'Single LEFT eye ONLY (on the left side of the image: upper/lower eyelashes, complete white sclera, colored iris, highlights — NO skin, NO eyebrow, NO hair, NO right eye).',
         'Single RIGHT eye ONLY (on the right side of the image: upper/lower eyelashes, complete white sclera, colored iris, highlights — NO skin, NO eyebrow, NO hair, NO left eye).',
         'Both eyebrows ONLY (smooth continuous strokes matching character brow color, completing any portion hidden behind bangs — NO skin, NO eyes, NO hair).',
