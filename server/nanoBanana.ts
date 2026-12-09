@@ -17,12 +17,6 @@ export interface ProviderConfig {
   visionModel?: string;
 }
 
-export interface GenerateCharacterRequest {
-  prompt: string;
-  aspectRatio?: '3:4' | '1:1' | '2:3';
-  imageSize?: '1K' | '2K';
-}
-
 export interface DecomposeOptions {
   mode: 'native-layered' | 'full-parts';
   imageSize?: '1K' | '2K';
@@ -800,71 +794,6 @@ export async function testProviderConnection(cfg: ProviderConfig): Promise<{
     }
     throw chatErr;
   }
-}
-
-export async function generateCharacterWithNanoBanana3(
-  cfg: ProviderConfig,
-  req: GenerateCharacterRequest
-): Promise<{ imageUrl: string; text?: string; model: string }> {
-  const aspectRatio = req.aspectRatio || '3:4';
-  const imageSize = req.imageSize || '1K';
-
-  const engineeredPrompt = [
-    'Create a high-craft Live2D-ready anime VTuber bust-up character illustration.',
-    `Character description: ${req.prompt}`,
-    'Composition requirements for Live2D rigging:',
-    '- Strictly symmetrical front-facing bust-up / upper-body view centered in the frame.',
-    '- Head positioned in the upper half, shoulders and upper torso in the lower half.',
-    '- Eyes fully open, crisp and symmetrical, looking straight forward at the viewer.',
-    '- Neutral relaxed small closed mouth.',
-    '- Arms resting naturally down at the sides, NOT crossing over the chest or face.',
-    '- Clean separation between hair strands, face silhouette, neck, and outfit collar.',
-    '- Crisp Japanese anime cel-shaded illustration style, clean lineart, studio lighting, zero cast shadows outside silhouette.',
-  ].join('\n');
-
-  const result = await invokeImageModel(cfg, {
-    prompt: engineeredPrompt,
-    aspectRatio,
-    imageSize,
-    background: 'transparent',
-  });
-
-  if (result.images.length === 0) {
-    throw new Error(
-      result.text
-        ? `模型未返回图片内容：${result.text.slice(0, 200)}`
-        : '模型未返回图片数据，请检查 API 配置及模型权限。'
-    );
-  }
-
-  return {
-    imageUrl: toDataUrl(result.images[0].data, result.images[0].mimeType),
-    text: result.text,
-    model: result.model,
-  };
-}
-
-export async function isolateCharacterBackground(
-  cfg: ProviderConfig,
-  imageInput: string,
-  imageSize: '1K' | '2K' = '1K'
-): Promise<string> {
-  const result = await invokeImageModel(cfg, {
-    inputImage: imageInput,
-    imageSize,
-    background: 'transparent',
-    prompt: [
-      'Isolate the anime character cleanly from the background.',
-      'Keep every pixel of the character in the EXACT same position, scale, colors, and lineart.',
-      'DO NOT crop, DO NOT rescale, DO NOT shift, DO NOT alter facial features or outfit.',
-      'Remove the entire background cleanly with crisp anti-aliased silhouette edges and hair strand transparency.',
-    ].join(' '),
-  });
-
-  if (result.images.length === 0) {
-    throw new Error('透明背景抠图未返回图像结果。');
-  }
-  return toDataUrl(result.images[0].data, result.images[0].mimeType);
 }
 
 export async function detectCharacterLandmarks(

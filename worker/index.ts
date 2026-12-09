@@ -4,12 +4,23 @@ import {
   formatUpstreamError,
   resolveEffectiveModels,
   testProviderConnection,
-  generateCharacterWithNanoBanana3,
-  isolateCharacterBackground,
   detectCharacterLandmarks,
   decomposeCharacterPipeline,
   regenerateSinglePartByRole,
 } from '../server/nanoBanana.js';
+import {
+  type ImageGenConfig,
+  type ImageGenHealth,
+  DEFAULT_IMAGEGEN_MODEL,
+  generateCharacterViaHttp,
+  getHttpImageGenHealth,
+  getImageGenServerKey,
+  ImageGenRequestError,
+  isolateCharacterBackgroundViaHttp,
+  resolveImageGenConfig,
+  testHttpImageGenConnection,
+  validateHttpImageGenConfig,
+} from '../server/codexImageGenHttp.js';
 
 interface Fetcher {
   fetch(input: Request | string, init?: RequestInit): Promise<Response>;
@@ -24,6 +35,12 @@ export interface WorkerEnv {
   GEMINI_API_KEY?: string;
   IMAGE_MODEL?: string;
   VISION_MODEL?: string;
+  IMAGEGEN_MODE?: string;
+  IMAGEGEN_BASE_URL?: string;
+  IMAGEGEN_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  IMAGEGEN_MODEL?: string;
+  CODEX_MODEL?: string;
 }
 
 interface WorkerExecutionContext {
@@ -37,7 +54,8 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Content-Type, x-api-provider, x-api-key, x-gemini-api-key, x-api-base-url, x-image-model, x-vision-model',
+    'Content-Type, x-api-provider, x-api-key, x-gemini-api-key, x-api-base-url, x-image-model, x-vision-model, ' +
+    'x-imagegen-mode, x-imagegen-api-key, x-imagegen-base-url, x-imagegen-model, x-imagegen-cli-model',
 };
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -112,12 +130,30 @@ function validateConfig(cfg: ProviderConfig): string | null {
   return null;
 }
 
-async function readJsonBody(request: Request): Promise<Record<string, any>> {
-  try {
-    return (await request.json()) as Record<string, any>;
-  } catch {
-    return {};
-  }
+const CLI_UNAVAILABLE = 'Cloudflare Workers 无法调用本机 Codex CLI，请将生图模式切换为 HTTP，或在本机通过 Node.js 运行 KomaRig。';
+
+function imageGenConfigFor(request: Request, env: WorkerEnv, body?: Record<string, any>): ImageGenConfig {
+  return resolveImageGenConfig((name) => request.headers.get(name), env, 'http', body?._overrideImageGenConfig);
+}
+
+function requireHttpImageGen(request: Request, env: WorkerEnv, body: Record<string, any>) {
+  const cfg = imageGenConfigFor(request, env, body);
+  if (cfg.mode === 'codex-cli') throw new ImageGenRequestError(CLI_UNAVAILABLE, 400);
+  validateHttpImageGenConfig(cfg.http);
+  return cfg.http;
+}
+
+function imageGenError(err: unknown, fallback: string): Response {
+  return jsonResponse({ ok: false, error: formatUpstreamError(err, fallback) }, err instanceof ImageGenRequestError ? err.statusCode : 500);
+}
+
+function imageGenHealth(cfg: ImageGenConfig, env: WorkerEnv): ImageGenHealth {
+  const hasServerKey = Boolean(getImageGenServerKey(env));
+  if (cfg.mode === 'http') return getHttpImageGenHealth(cfg.http, hasServerKey);
+  return {
+    mode: 'codex-cli', model: cfg.cliModel || DEFAULT_IMAGEGEN_MODEL, ready: false, hasServerKey,
+    codexCliAvailable: false, codexCliVersion: null, codexAuthPresent: false, reason: CLI_UNAVAILABLE,
+  };
 }
 
 export default {
@@ -146,20 +182,46 @@ export default {
           env.OPENROUTER_API_KEY?.trim() ||
           env.GEMINI_API_KEY?.trim()
       );
-      return jsonResponse({
-        ok: true,
-        runtime: 'cloudflare-workers',
-        provider: cfg.provider,
-        model: resolved.imageModel,
-        visionModel: resolved.visionModel,
-        hasServerKey,
-        hasKey: Boolean(cfg.apiKey),
-      });
+      try {
+        return jsonResponse({
+          ok: true,
+          runtime: 'cloudflare-workers',
+          provider: cfg.provider,
+          model: resolved.imageModel,
+          visionModel: resolved.visionModel,
+          hasServerKey,
+          hasKey: Boolean(cfg.apiKey),
+          imageGen: imageGenHealth(imageGenConfigFor(request, env), env),
+        });
+      } catch (err) {
+        return imageGenError(err, '生图渠道状态检查失败。');
+      }
+    }
+
+    if (request.method !== 'POST') return jsonResponse({ error: 'Not Found' }, 404);
+    let body: Record<string, any> = {};
+    if (request.body !== null) {
+      try {
+        const parsed: unknown = await request.json();
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return jsonResponse({ error: '请求体必须是 JSON 对象。' }, 400);
+        }
+        body = parsed as Record<string, any>;
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+        return jsonResponse({ error: '请求体不是有效的 JSON。' }, 400);
+      }
     }
 
     // POST /api/test-connection
-    if (url.pathname === '/api/test-connection' && request.method === 'POST') {
-      const body = await readJsonBody(request);
+    if (url.pathname === '/api/test-connection') {
+      if (body.target === 'imagegen') {
+        try {
+          return jsonResponse(await testHttpImageGenConnection(requireHttpImageGen(request, env, body), request.signal));
+        } catch (err) {
+          return imageGenError(err, '生图渠道连接测试失败。');
+        }
+      }
       const cfg = resolveProviderConfig(request, env, body);
       const errMsg = validateConfig(cfg);
       if (errMsg) return jsonResponse({ ok: false, error: errMsg }, 400);
@@ -183,66 +245,35 @@ export default {
     }
 
     // POST /api/generate-character
-    if (url.pathname === '/api/generate-character' && request.method === 'POST') {
-      const body = await readJsonBody(request);
-      const cfg = resolveProviderConfig(request, env, body);
-      const errMsg = validateConfig(cfg);
-      if (errMsg) return jsonResponse({ error: errMsg }, 401);
-
+    if (url.pathname === '/api/generate-character') {
       const { prompt, aspectRatio, imageSize } = body;
-      if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+      if (typeof prompt !== 'string' || !prompt.trim()) {
         return jsonResponse({ error: '请输入角色描述提示词。' }, 400);
       }
-
       try {
-        const result = await generateCharacterWithNanoBanana3(cfg, {
-          prompt: prompt.trim(),
-          aspectRatio: aspectRatio || '3:4',
-          imageSize: imageSize || '1K',
-        });
-        return jsonResponse(result);
-      } catch (err: any) {
-        console.error('[CF /api/generate-character]', err);
-        return jsonResponse(
-          {
-            error: formatUpstreamError(
-              err,
-              '生成角色失败，请检查 API 配置、额度或网络连通性。'
-            ),
-          },
-          500
-        );
+        const cfg = requireHttpImageGen(request, env, body);
+        return jsonResponse(await generateCharacterViaHttp(cfg, { prompt: prompt.trim(), aspectRatio, imageSize }, request.signal));
+      } catch (err) {
+        return imageGenError(err, '生成角色失败，请检查生图配置、额度或网络连通性。');
       }
     }
 
     // POST /api/remove-background
-    if (url.pathname === '/api/remove-background' && request.method === 'POST') {
-      const body = await readJsonBody(request);
-      const cfg = resolveProviderConfig(request, env, body);
-      const errMsg = validateConfig(cfg);
-      if (errMsg) return jsonResponse({ error: errMsg }, 401);
-
+    if (url.pathname === '/api/remove-background') {
       const { imageUrl, imageSize } = body;
       if (!imageUrl || typeof imageUrl !== 'string') {
         return jsonResponse({ error: '缺少图片数据。' }, 400);
       }
-
       try {
-        const transparentImageUrl = await isolateCharacterBackground(
-          cfg,
-          imageUrl,
-          imageSize || '1K'
-        );
-        return jsonResponse({ imageUrl: transparentImageUrl });
-      } catch (err: any) {
-        console.error('[CF /api/remove-background]', err);
-        return jsonResponse({ error: err?.message || '透明抠图失败。' }, 500);
+        const cfg = requireHttpImageGen(request, env, body);
+        return jsonResponse({ imageUrl: await isolateCharacterBackgroundViaHttp(cfg, imageUrl, imageSize, request.signal) });
+      } catch (err) {
+        return imageGenError(err, '透明抠图失败。');
       }
     }
 
     // POST /api/detect-landmarks
-    if (url.pathname === '/api/detect-landmarks' && request.method === 'POST') {
-      const body = await readJsonBody(request);
+    if (url.pathname === '/api/detect-landmarks') {
       const cfg = resolveProviderConfig(request, env, body);
       const errMsg = validateConfig(cfg);
       if (errMsg) return jsonResponse({ error: errMsg }, 401);
@@ -262,8 +293,7 @@ export default {
     }
 
     // POST /api/decompose (SSE streaming)
-    if (url.pathname === '/api/decompose' && request.method === 'POST') {
-      const body = await readJsonBody(request);
+    if (url.pathname === '/api/decompose') {
       const cfg = resolveProviderConfig(request, env, body);
       const errMsg = validateConfig(cfg);
       if (errMsg) return jsonResponse({ error: errMsg }, 401);
@@ -278,70 +308,51 @@ export default {
         return jsonResponse({ error: '缺少源角色图片。' }, 400);
       }
 
-      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-      const writer = writable.getWriter();
+      let imageGenHttp: ImageGenConfig['http'] | undefined;
+      if (removeBgFirst === true) {
+        try {
+          imageGenHttp = requireHttpImageGen(request, env, body);
+        } catch (err) {
+          return imageGenError(err, '未能配置生图预处理渠道。');
+        }
+      }
+
+      const disconnected = new AbortController();
+      const signal = AbortSignal.any([request.signal, disconnected.signal]);
       const encoder = new TextEncoder();
+      const readable = new ReadableStream<Uint8Array>({
+        start(stream) {
+          const sendEvent = (payload: Record<string, unknown>) => {
+            if (!signal.aborted) stream.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          };
+          const pipelineTask = async () => {
+            try {
+              signal.throwIfAborted();
+              let workingImage = imageUrl;
+              if (imageGenHttp) {
+                const totalSteps = mode === 'native-layered' ? 6 : 12;
+                sendEvent({ step: 0, totalSteps, stage: 'remove_bg', message: '正在使用 codex-imagegen 透明抠图预处理立绘...' });
+                workingImage = await isolateCharacterBackgroundViaHttp(imageGenHttp, imageUrl, imageSize, signal);
+                signal.throwIfAborted();
+                sendEvent({ step: 0, totalSteps, stage: 'clean_source', message: '透明背景预处理完成', cleanSourceUrl: workingImage });
+              }
 
-      const sendEvent = async (payload: Record<string, unknown>) => {
-        try {
-          await writer.write(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-        } catch {
-          // client disconnected
-        }
-      };
-
-      const pipelineTask = (async () => {
-        try {
-          let workingImage = imageUrl;
-          if (removeBgFirst) {
-            await sendEvent({
-              step: 0,
-              totalSteps: mode === 'native-layered' ? 6 : 12,
-              stage: 'remove_bg',
-              message: '正在使用 Nano Banana 3 原生 Alpha 透明抠图预处理立绘...',
-            });
-            workingImage = await isolateCharacterBackground(cfg, imageUrl, imageSize);
-            await sendEvent({
-              step: 0,
-              totalSteps: mode === 'native-layered' ? 6 : 12,
-              stage: 'clean_source',
-              message: '透明背景预处理完成',
-              cleanSourceUrl: workingImage,
-            });
-          }
-
-          const result = await decomposeCharacterPipeline(
-            cfg,
-            workingImage,
-            { mode, imageSize },
-            (ev) => {
-              void sendEvent(ev as unknown as Record<string, unknown>);
+              const result = await decomposeCharacterPipeline(cfg, workingImage, { mode, imageSize }, sendEvent);
+              sendEvent({ stage: 'complete', done: true, ...result });
+            } catch (err) {
+              if (!signal.aborted) {
+                const error = formatUpstreamError(err, 'Nano Banana 3 拆件过程中出现错误。');
+                console.error('[CF /api/decompose]', error);
+                sendEvent({ stage: 'error', error });
+              }
+            } finally {
+              if (!disconnected.signal.aborted) stream.close();
             }
-          );
-
-          await sendEvent({
-            stage: 'complete',
-            done: true,
-            parts: result.parts,
-            landmarks: result.landmarks,
-            cleanSourceUrl: result.cleanSourceUrl,
-          });
-        } catch (err: any) {
-          console.error('[CF /api/decompose]', err);
-          await sendEvent({
-            stage: 'error',
-            error: formatUpstreamError(err, 'Nano Banana 3 拆件过程中出现错误。'),
-          });
-        } finally {
-          try {
-            await writer.close();
-          } catch {
-            // already closed
-          }
-        }
-      })();
-
-      ctx.waitUntil(pipelineTask);
+          };
+          ctx.waitUntil(pipelineTask());
+        },
+        cancel() { disconnected.abort(); },
+      });
 
       return new Response(readable, {
         status: 200,
@@ -355,8 +366,7 @@ export default {
     }
 
     // POST /api/regenerate-part
-    if (url.pathname === '/api/regenerate-part' && request.method === 'POST') {
-      const body = await readJsonBody(request);
+    if (url.pathname === '/api/regenerate-part') {
       const cfg = resolveProviderConfig(request, env, body);
       const errMsg = validateConfig(cfg);
       if (errMsg) return jsonResponse({ error: errMsg }, 401);

@@ -48,7 +48,7 @@ export async function exportRigBundleZip(model: AvatarModel): Promise<void> {
 
   const rigJson = {
     schema: 'komarig/v1',
-    generator: 'KomaRig (Gemini Nano Banana 3)',
+    generator: 'KomaRig (codex-imagegen + Gemini Nano Banana 3)',
     id: model.id,
     name: model.name,
     width: model.width,

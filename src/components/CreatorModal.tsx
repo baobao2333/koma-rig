@@ -16,7 +16,7 @@ import {
   Copy,
   Square,
 } from 'lucide-react';
-import type { AvatarLandmarks, AvatarModel, RigPart } from '../types/rig';
+import type { AvatarModel, RigPart } from '../types/rig';
 import { CHARACTER_PROMPT_PRESETS } from '../engine/presets';
 import {
   decomposeCharacterStreamApi,
@@ -26,7 +26,8 @@ import { localSmartDecompose } from '../engine/localDecomposer';
 
 interface CreatorModalProps {
   open: boolean;
-  hasApiKey: boolean;
+  hasPostProcessKey: boolean;
+  hasImageGenReady: boolean;
   onClose: () => void;
   onOpenSettings: () => void;
   onModelReady: (model: AvatarModel) => void;
@@ -37,7 +38,8 @@ type EngineMode = 'native-layered' | 'full-parts' | 'local-smart';
 
 export const CreatorModal: React.FC<CreatorModalProps> = ({
   open,
-  hasApiKey,
+  hasPostProcessKey,
+  hasImageGenReady,
   onClose,
   onOpenSettings,
   onModelReady,
@@ -49,17 +51,16 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const [aspectRatio, setAspectRatio] = useState<'3:4' | '1:1'>('3:4');
 
   const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
-  const [sourceDims, setSourceDims] = useState<{ w: number; h: number }>({ w: 864, h: 1152 });
   const [removeBgFirst, setRemoveBgFirst] = useState(true);
   const [engineMode, setEngineMode] = useState<EngineMode>(
-    hasApiKey ? 'native-layered' : 'local-smart'
+    hasPostProcessKey ? 'native-layered' : 'local-smart'
   );
 
   useEffect(() => {
-    if (hasApiKey && engineMode === 'local-smart') {
+    if (hasPostProcessKey && engineMode === 'local-smart') {
       setEngineMode('native-layered');
     }
-  }, [hasApiKey]);
+  }, [hasPostProcessKey]);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [isDecomposing, setIsDecomposing] = useState(false);
@@ -80,26 +81,20 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const inspectImageMeta = useCallback((url: string) => {
     const img = new Image();
     img.onload = () => {
-      const w = img.naturalWidth || 864;
-      const h = img.naturalHeight || 1152;
-      setSourceDims({ w, h });
-      // Detect whether corners are already transparent so `removeBgFirst` defaults smartly
-      try {
-        const c = document.createElement('canvas');
-        c.width = 16;
-        c.height = 16;
-        const ctx = c.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, 16, 16);
-          const d = ctx.getImageData(0, 0, 16, 16).data;
-          const corners = [0, 15, 15 * 16, 15 * 16 + 15];
-          const transparentCorners = corners.filter((i) => d[i * 4 + 3] < 40).length;
-          setRemoveBgFirst(transparentCorners < 3);
-        }
-      } catch {
-        // ignore canvas taint errors
+      // Uploaded and generated sources are local data URLs; sample the canvas corners for alpha.
+      const c = document.createElement('canvas');
+      c.width = 16;
+      c.height = 16;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, 16, 16);
+        const d = ctx.getImageData(0, 0, 16, 16).data;
+        const corners = [0, 15, 15 * 16, 15 * 16 + 15];
+        const transparentCorners = corners.filter((i) => d[i * 4 + 3] < 40).length;
+        setRemoveBgFirst(transparentCorners < 3);
       }
     };
+    img.onerror = () => setErrorMsg('无法读取立绘尺寸，请检查图片文件。');
     img.src = url;
   }, []);
 
@@ -162,8 +157,8 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   };
 
   const handleGenerateCharacter = async () => {
-    if (!hasApiKey) {
-      setErrorMsg('使用 Nano Banana 3 生成角色立绘需要先配置 Gemini API Key。');
+    if (!hasImageGenReady) {
+      setErrorMsg('请先在「API 设置」中配置 codex-imagegen 生图渠道：登录本机 Codex CLI，或填写 HTTP API Key。');
       return;
     }
     if (!prompt.trim()) {
@@ -182,9 +177,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
       });
       setSourceImageUrl(res.imageUrl);
       inspectImageMeta(res.imageUrl);
-      if (!characterName) {
-        setCharacterName('NanoBanana3 角色');
-      }
+      setCharacterName((name) => name.trim() ? name : 'Codex 立绘');
     } catch (err: any) {
       setErrorMsg(err?.message || '生成失败');
     } finally {
@@ -194,7 +187,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
 
   const handleStartDecompose = async () => {
     if (!sourceImageUrl) {
-      setErrorMsg('请先上传人物图片或使用 Nano Banana 3 生成角色立绘。');
+      setErrorMsg('请先上传人物图片或使用 codex-imagegen 生成角色立绘。');
       return;
     }
     setErrorMsg(null);
@@ -216,8 +209,12 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
         return;
       }
 
-      if (!hasApiKey) {
-        throw new Error('所选的 Nano Banana 3 AI 拆件需要配置 Gemini API Key（或切换为「本地快速智能拆件」免 Key 体验）。');
+      if (!hasPostProcessKey) {
+        throw new Error('所选的 Nano Banana 3 AI 拆件需要配置后处理渠道的 API Key（或切换为「本地快速智能拆件」免 Key 体验）。');
+      }
+
+      if (removeBgFirst && !hasImageGenReady) {
+        throw new Error('已启用透明抠图，请先配置 codex-imagegen 生图渠道，或取消「先用 codex-imagegen 透明抠图」。');
       }
 
       const controller = new AbortController();
@@ -253,14 +250,18 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
         controller.signal
       );
 
+      const cleanSource = new Image();
+      cleanSource.src = result.cleanSourceUrl;
+      await cleanSource.decode();
+      controller.signal.throwIfAborted();
       const newModel: AvatarModel = {
         id: `nb3-${Date.now()}`,
         name: displayName,
-        sourceImageUrl: result.cleanSourceUrl || sourceImageUrl,
-        width: sourceDims.w,
-        height: sourceDims.h,
+        sourceImageUrl: result.cleanSourceUrl,
+        width: cleanSource.naturalWidth,
+        height: cleanSource.naturalHeight,
         parts: result.parts,
-        landmarks: result.landmarks as AvatarLandmarks,
+        landmarks: result.landmarks,
         createdWith: 'nano-banana-3',
         createdAt: Date.now(),
         modelNote: `由 Nano Banana 3 (${engineMode === 'full-parts' ? '精细逐层拆解' : '原生多层拆解'}) 拆解生成`,
@@ -299,12 +300,13 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-[15px] font-bold text-[#1A1917] flex items-center gap-2">
-                Nano Banana 3 角色生成 &amp; Live2D 自动拆件工坊
-                <span className="rounded bg-[#254EDB]/10 border border-[#254EDB]/20 px-2 py-0.5 text-[10px] font-mono-num font-semibold text-[#254EDB]">
-                  gemini-nano-banana-3
-                </span>
+              <h2 className="text-[15px] font-bold text-[#1A1917]">
+                角色生成 &amp; Live2D 自动拆件工坊
               </h2>
+              <div className="my-1 flex flex-wrap gap-1.5 text-[10px] font-mono-num font-semibold text-[#254EDB]">
+                <span className="rounded bg-[#254EDB]/10 px-1.5 py-0.5">codex-imagegen · 生成/前处理</span>
+                <span className="rounded bg-[#254EDB]/10 px-1.5 py-0.5">gemini-nano-banana-3 · 后处理拆件</span>
+              </div>
               <p className="text-xs text-[#6D675F] mt-0.5">
                 上传本地人物插画或输入描述生成透明立绘，自动拆解为像素对齐的 RGBA 部件并绑定 Live2D 物理骨骼
               </p>
@@ -315,13 +317,13 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
             <button
               onClick={onOpenSettings}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                hasApiKey
+                hasImageGenReady && hasPostProcessKey
                   ? 'border-[#1F8A5B]/35 bg-[#1F8A5B]/10 text-[#166A45] hover:bg-[#1F8A5B]/15'
                   : 'border-[#E85D2A]/35 bg-[#E85D2A]/10 text-[#C2471B] hover:bg-[#E85D2A]/15'
               }`}
             >
               <KeyRound className="w-3.5 h-3.5" />
-              {hasApiKey ? 'API 渠道已就绪' : '配置 API 渠道 / Key'}
+              {hasImageGenReady && hasPostProcessKey ? '双引擎就绪' : 'API 设置'}
             </button>
             <button
               onClick={handleCloseModal}
@@ -406,7 +408,6 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                         setSourceImageUrl('/presets/lily/full.png');
-                        setSourceDims({ w: 1024, h: 1024 });
                         setRemoveBgFirst(false);
                         setCharacterName('星花·百合礼服');
                       }}
@@ -469,7 +470,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                       {isGenerating ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          Nano Banana 3 生成中...
+                          codex-imagegen 生成中...
                         </>
                       ) : (
                         <>
@@ -482,7 +483,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                 </div>
               )}
 
-              <div className="mt-3 flex items-center gap-3">
+              <div className="mt-3 flex flex-wrap items-center gap-3">
                 <input
                   type="text"
                   value={characterName}
@@ -498,7 +499,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                       onChange={(e) => setRemoveBgFirst(e.target.checked)}
                       className="accent-[#254EDB] rounded"
                     />
-                    先用 NB3 透明抠图
+                    先用 codex-imagegen 透明抠图
                   </label>
                 )}
               </div>

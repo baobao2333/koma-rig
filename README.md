@@ -27,7 +27,7 @@
 
 **KomaRig**（名称源自日语动画术语「コマ *koma*」与骨骼绑定 *Rig*）是一款面向二次元立绘与虚拟形象创作者的开源 Web 工作台。
 
-只需上传一张静态 2D 角色插画——或直接用提示词生成透明底立绘——KomaRig 即可调用 **Gemini Nano Banana 3** 自动完成像素级对齐的 RGBA 图层拆件（头发、双马尾、脸部基底、眼白/瞳孔、闭眼与口型差分、眉毛、身体等），并在浏览器内通过实时网格变形（Mesh Deformation）与弹簧物理引擎驱动，最终一键导出结构化绑骨资产包。
+上传一张静态 2D 角色插画，或用 **codex-imagegen** 生成透明底立绘。codex-imagegen 也负责可选的透明抠图前处理；随后 **Gemini Nano Banana 3** 负责锚点识别、RGBA 图层拆件、闭眼 / 张嘴差分与单部件重绘。拆好的图层由浏览器中的实时网格变形与弹簧物理引擎驱动，可一键导出结构化绑骨资产包。
 
 > **免 API Key 即可体验**：内置由 Nano Banana 3 精细拆解的 10 层透明 RGBA 示例模型「星花·百合礼服」以及本地轮廓快速拆件引擎，打开即可体验追踪、表情、物理摇晃与网格校准。
 
@@ -36,7 +36,7 @@
 ## 核心特性
 
 * **AI 角色生成与智能拆件**
-  * 支持本地上传 / 拖拽 / 剪贴板粘贴（`Ctrl+V` / `⌘V`）人物立绘，或通过提示词直接生成透明底角色。
+  * 支持本地上传 / 拖拽 / 剪贴板粘贴（`Ctrl+V` / `⌘V`）人物立绘，或通过 codex-imagegen 直接生成透明底角色。
   * 提供三种拆件模式：
     1. **Nano Banana 3 原生多层拆解**（推荐·极速）：自动拆分后发、身体、脸部、前刘海及闭眼/张嘴差分。
     2. **Nano Banana 3 精细全部件逐层拆解**（高精度·11 层）：像素 1:1 对齐并自动补全遮挡区域。
@@ -82,7 +82,7 @@
 
 ### 环境要求
 
-* Node.js `>= 20`
+* Node.js `>= 24`
 * npm `>= 10`
 
 ### 1. 克隆并安装依赖
@@ -93,34 +93,28 @@ cd koma-rig
 npm install
 ```
 
-### 2. 配置环境变量（可选）
+### 2. 配置双引擎（可选）
 
-你可以直接在网页右上角的 **「API 设置」** 弹窗中填写密钥，也可以通过 `.env` 在服务端统一配置：
+右上角 **「API 设置」** 分为两个独立标签页，可分别测试并保存渠道：
+
+| 标签页 | 负责的步骤 | 如何配置 |
+| --- | --- | --- |
+| 生图与前处理（codex-imagegen） | 透明立绘生成、透明抠图 | 本地 Node.js 默认用 Codex CLI：安装支持 `image_generation` 的 Codex CLI 并在运行 KomaRig 的主机执行 `codex login`，无需额外 API Key。也可切换到 HTTP，填写 Base URL、Key 和支持透明输出的模型。 |
+| 后处理拆件（Nano Banana 3） | 锚点识别、拆件、表情差分、单部件重绘 | 使用 VibeShell / OpenRouter 等第三方中转，或 Google 官方 Gemini API；两套 Key 独立存储。不启用 AI 拆件时无需配置。 |
+
+已有的中转和 Google 配置会自动读取，并在下次保存时写入 v5。未单独保存生图配置时，前端继续使用服务端的生图默认值。
+
+HTTP 生图可选 OpenAI 原生透明模型 `gpt-image-1.5` 或支持透明输出的中转 `codex-imagegen`。如果上游模型拒绝透明背景（例如官方 `gpt-image-2` HTTP 接口），请换用本机 CLI 或支持透明输出的模型。生图连接测试只检查 CLI 状态或 HTTP `/models` 鉴权，不消耗生图额度。
+
+也可以通过 `.env` 设置服务端默认值（见 [`.env.example`](./.env.example)）：
 
 ```bash
 cp .env.example .env
 ```
 
-按需编辑 `.env`：
-
-```env
-# 渠道选择：relay（VibeShell / 兼容 OpenAI 协议中转站）或 google（Google 官方 Gemini API）
-API_PROVIDER=relay
-
-# 选项 1：VibeShell（默认，兼容 OpenAI 协议中转）
-API_BASE_URL=https://vibeshell.ai/v1
-RELAY_API_KEY=your_vibeshell_api_key
-
-# 选项 2：Google 官方 Gemini API (https://aistudio.google.com/apikey)
-GEMINI_API_KEY=your_gemini_api_key
-
-# 可选：自定义图像与视觉模型 ID
-IMAGE_MODEL=
-VISION_MODEL=
-
-# 服务端端口（开发模式 Vite 默认代理到 3001，生产模式默认使用 PORT）
-PORT=3001
-```
+- **生图**：`IMAGEGEN_MODE`（`codex-cli` / `http`）、`IMAGEGEN_BASE_URL`（默认 `https://api.openai.com/v1`）、`IMAGEGEN_API_KEY`（或 `OPENAI_API_KEY`）、`IMAGEGEN_MODEL`（默认 `codex-imagegen`）。服务端生图 Key 仅用于服务端配置的 Base URL。
+- **本机 CLI**：可用 `CODEX_BIN`、`CODEX_HOME`、`CODEX_MODEL` 覆盖路径与默认模型；`CODEX_IMAGEGEN_MAX_CONCURRENCY`、`CODEX_IMAGEGEN_TIMEOUT_MS` 控制并发数（默认 2）和单次超时（默认 240 秒）。
+- **后处理**：`API_PROVIDER`（`relay` / `google`）、`API_BASE_URL`、`RELAY_API_KEY`（或 `OPENROUTER_API_KEY`）、`GEMINI_API_KEY`、`IMAGE_MODEL`、`VISION_MODEL`。
 
 ### 3. 启动开发服务器
 
@@ -128,7 +122,7 @@ PORT=3001
 npm run dev
 ```
 
-启动后访问前端开发地址（默认 `http://localhost:5173`），后端 API 服务运行在 `http://localhost:3001`。
+启动后访问前端开发地址（默认 `http://127.0.0.1:5173`），后端 API 服务运行在 `http://127.0.0.1:3001`。
 
 ### 4. 构建与生产运行（Node.js）
 
@@ -137,14 +131,14 @@ npm run build
 npm start
 ```
 
-生产模式下，Express 会直接托管 `dist/` 静态资源并挂载 `/api/*` 接口（可通过 `--port 9000` 或环境变量 `PORT` 指定端口）。
+生产模式下，Express 托管 `dist/` 与 `/api/*`，默认只监听 `127.0.0.1`。可用 `HOST` 和 `PORT`（或 `--port 9000`）调整监听地址。CLI 默认拒绝非回环连接；只有可信部署才应开启 `ALLOW_REMOTE_CODEX_CLI=true`。不要把接入本机 OAuth 的接口通过回环反向代理暴露给不受信任的用户；公开部署请用 HTTP 生图。
 
 ### 5. 一键部署到 Cloudflare Workers
 
 本项目已内置 **Cloudflare Workers + Static Assets** 适配层（[`worker/index.ts`](./worker/index.ts) + [`wrangler.jsonc`](./wrangler.jsonc)）：
 * 静态资源与预设模型由 Cloudflare 边缘 CDN 直接托管，零冷启动、不消耗 Worker 调用额度；
-* `/api/*` 接口（含 `/api/decompose` 的 SSE 流式推送）运行于 Workers，并复用 `server/nanoBanana.ts` 核心逻辑；
-* 默认采用 **BYOK（自带密钥）模式**，用户可在网页右上角「API 设置」填写自己的 Key，无需在服务端暴露共享密钥。
+* `/api/*` 接口（含 `/api/decompose` 的 SSE 流式推送）复用 HTTP 生图与 Nano Banana 3 后处理模块；Workers 默认且只支持 HTTP 生图，无法调用本机 Codex CLI；
+* 默认采用 **BYOK（自带密钥）模式**，用户可在「API 设置」分别填写两个引擎的 Key。
 
 ```bash
 # 登录 Cloudflare（或设置 CLOUDFLARE_API_TOKEN 与 CLOUDFLARE_ACCOUNT_ID）
@@ -153,10 +147,9 @@ npx wrangler login
 # 构建前端并部署到 Cloudflare Workers
 npm run deploy:cf
 
-# （可选）如需配置服务端默认密钥：
-npx wrangler secret put RELAY_API_KEY
-# 或
-npx wrangler secret put GEMINI_API_KEY
+# （可选）分别配置服务端生图与后处理密钥：
+npx wrangler secret put IMAGEGEN_API_KEY
+npx wrangler secret put RELAY_API_KEY # 或 GEMINI_API_KEY
 ```
 
 ---

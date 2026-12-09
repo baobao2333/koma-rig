@@ -1,0 +1,560 @@
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { deflateSync } from 'node:zlib';
+import { runCodexCliImageGen } from '../server/codexImageGenCli.js';
+import { isLoopbackAddress } from '../server/codexImageGen.js';
+import {
+  assertTransparentPngBytes, generateCharacterViaHttp, isolateCharacterBackgroundViaHttp,
+  mapHttpImageSize, testHttpImageGenConnection,
+} from '../server/codexImageGenHttp.js';
+import { createApp } from '../server/index.js';
+import { migrateProfilesFromRaw } from '../src/services/api.js';
+import worker, { type WorkerEnv } from '../worker/index.js';
+
+function png(width: number, color: number, transparency?: Buffer) {
+  const chunk = (type: string, bytes: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(bytes.length);
+    const data = Buffer.concat([Buffer.from(type), bytes]);
+    let crc = 0xffffffff;
+    for (const byte of data) {
+      crc ^= byte;
+      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+    return Buffer.concat([length, data, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(1, 4);
+  header[8] = 8;
+  header[9] = color;
+  const channels = new Map([[0, 1], [2, 3], [3, 1], [4, 2], [6, 4]]).get(color)!;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
+    ...(color === 3 ? [chunk('PLTE', Buffer.alloc(3))] : []),
+    ...(transparency ? [chunk('tRNS', transparency)] : []),
+    chunk('IDAT', deflateSync(Buffer.alloc(1 + width * channels))), chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const RGBA = png(2, 6);
+const RGB = png(1, 2);
+const IMAGE = `data:image/png;base64,${RGBA.toString('base64')}`;
+const SOURCE = `data:image/png;base64,${RGB.toString('base64')}`;
+
+function withEnv(t: TestContext, values: Record<string, string | undefined>) {
+  const apply = (key: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  const old = Object.keys(values).map((key) => [key, process.env[key]] as const);
+  t.after(() => { for (const [key, value] of old) apply(key, value); });
+  for (const [key, value] of Object.entries(values)) apply(key, value);
+}
+
+async function fakeCodex(t: TestContext) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'koma-pipeline-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const home = path.join(root, 'codex-home');
+  const images = path.join(home, 'generated_images');
+  const records = path.join(root, 'records');
+  await Promise.all([fs.mkdir(images, { recursive: true }), fs.mkdir(records)]);
+  await fs.writeFile(path.join(home, 'auth.json'), '{}');
+  await fs.writeFile(path.join(root, 'outside.png'), RGBA);
+  const bin = path.join(root, 'codex');
+  await fs.writeFile(bin, `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('codex-cli 99.0.0-test'); process.exit(0); }
+if (args[0] === 'features') { console.log('image_generation stable true'); process.exit(0); }
+const prompt = fs.readFileSync(0, 'utf8');
+const threadId = randomUUID();
+const dir = path.join(process.env.CODEX_HOME, 'generated_images', threadId);
+fs.mkdirSync(dir);
+const outside = path.join(process.env.KOMA_TEST_ROOT, 'outside.png');
+const inputPath = args.includes('-i') ? args[args.indexOf('-i') + 1] : null;
+const record = { args, prompt, inputPath, threadId, pid: process.pid, input: inputPath && fs.readFileSync(inputPath).toString('base64') };
+const event = JSON.stringify({ type: 'thread.started', thread_id: threadId });
+process.stdout.write(event.slice(0, 12));
+setTimeout(() => {
+  console.log(event.slice(12));
+  if (prompt.includes('escape fixture')) {
+    fs.symlinkSync(outside, path.join(dir, 'escape.png'));
+  } else {
+    const oldFile = path.join(dir, 'older.png');
+    fs.writeFileSync(oldFile, Buffer.from('${RGB.toString('base64')}', 'base64'));
+    fs.utimesSync(oldFile, new Date(0), new Date(0));
+    fs.copyFileSync(outside, path.join(dir, 'newest.png'));
+    fs.closeSync(fs.openSync(path.join(dir, 'ignore-empty.png'), 'w'));
+  }
+  // Codex can mention a path that doesn't belong to its own thread.
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: outside } }));
+  if (prompt.includes('wait fixture')) {
+    process.on('SIGTERM', () => {
+      fs.writeFileSync(path.join(process.env.KOMA_TEST_ROOT, 'terminated-' + threadId), 'SIGTERM');
+      process.exit(0);
+    });
+    setInterval(() => {}, 1000);
+  }
+  const log = path.join(process.env.KOMA_TEST_ROOT, 'records', threadId + '.json');
+  fs.writeFileSync(log + '.temp', JSON.stringify(record));
+  fs.renameSync(log + '.temp', log);
+}, 20);
+`, { mode: 0o700 });
+  withEnv(t, {
+    CODEX_BIN: bin, CODEX_HOME: home, CODEX_MODEL: undefined, CODEX_IMAGEGEN_MAX_CONCURRENCY: '1',
+    CODEX_IMAGEGEN_TIMEOUT_MS: '10000', KOMA_TEST_ROOT: root,
+  });
+  type Record = { args: string[]; prompt: string; inputPath: string | null; threadId: string; pid: number; input: string | null };
+  const calls = async (): Promise<Record[]> => Promise.all(
+    (await fs.readdir(records)).filter((file) => file.endsWith('.json'))
+      .map(async (file) => JSON.parse(await fs.readFile(path.join(records, file), 'utf8')) as Record)
+  );
+  const assertClean = async (call: Record) => {
+    await assert.rejects(fs.stat(call.args[call.args.indexOf('-C') + 1]), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(path.join(images, call.threadId)), { code: 'ENOENT' });
+  };
+  return { root, home, calls, assertClean };
+}
+
+async function until<T>(fn: () => Promise<T | undefined>): Promise<T> {
+  const deadline = Date.now() + 3500;
+  while (Date.now() < deadline) {
+    const value = await fn();
+    if (value !== undefined) return value;
+    await delay(15);
+  }
+  throw new Error('测试未在时限内观测到预期事件');
+}
+
+test('CLI stdin, argument safety, output selection and process lifetime', async (t) => {
+  const fake = await fakeCodex(t);
+  await t.test('generates once with the exact sandbox flags and cleans both directories', async () => {
+    const image = await runCodexCliImageGen({ prompt: 'bust-up fixture', aspectRatio: '1:1', imageSize: '2K', cliModel: 'openai/model_1' });
+    assert.equal(image, IMAGE);
+    const calls = await fake.calls();
+    assert.equal(calls.length, 1);
+    const [call] = calls;
+    const dir = call.args[call.args.indexOf('-C') + 1];
+    assert.match(path.basename(dir), /^koma-codex-img-/);
+    assert.deepEqual(call.args, [
+      'exec', '--ephemeral', '--ignore-user-config', '--json', '--sandbox', 'read-only', '--skip-git-repo-check',
+      '-C', dir, '-c', 'approval_policy="never"', '-c', 'model_reasoning_effort="low"',
+      '-c', 'features.image_generation=true', '-m', 'openai/model_1', '-',
+    ]);
+    for (const text of ['built-in image_gen', 'ONCE', 'transparent-background RGBA PNG', 'Do NOT run shell commands', 'read skill files', 'create scripts', '1:1', '2K', 'bust-up fixture', 'only the saved image path']) {
+      assert.ok(call.prompt.includes(text), text);
+    }
+    await fake.assertClean(call);
+  });
+
+  await t.test('edits using -i before stdin, refuses both a symlink escape and an assistant path', async () => {
+    const image = await runCodexCliImageGen({ prompt: 'edit fixture', inputImage: SOURCE });
+    assert.equal(image, IMAGE);
+    const call = (await fake.calls()).find(({ prompt }) => prompt.includes('edit fixture'))!;
+    assert.deepEqual(call.args.slice(-3), ['-i', call.inputPath, '-']);
+    assert.equal(path.basename(call.inputPath!), 'input.png');
+    assert.equal(call.input, RGB.toString('base64'));
+    assert.match(call.prompt, /edit the attached image/);
+    await fake.assertClean(call);
+
+    await assert.rejects(runCodexCliImageGen({ prompt: 'escape fixture', inputImage: SOURCE }), /受信任的线程输出目录返回可用图片/);
+    const escape = (await fake.calls()).find(({ prompt }) => prompt.includes('escape fixture'))!;
+    await fake.assertClean(escape);
+    assert.deepEqual(await fs.readFile(path.join(fake.root, 'outside.png')), RGBA);
+  });
+
+  await t.test('rejects model and image arguments at the boundary', async () => {
+    for (const cliModel of ['-other-flag', 'with spaces', 'foo;touch', 'x'.repeat(121)]) {
+      await assert.rejects(runCodexCliImageGen({ prompt: 'invalid', cliModel }), { statusCode: 400 });
+    }
+    await assert.rejects(runCodexCliImageGen({ prompt: 'invalid', inputImage: 'data:image/svg+xml;base64,AA==' }), { statusCode: 400 });
+    assert.equal((await fake.calls()).length, 3);
+  });
+
+  await t.test('returns 429 when saturated and reaps the aborted child before releasing its slot', async () => {
+    const controller = new AbortController();
+    const run = runCodexCliImageGen({ prompt: 'wait fixture', signal: controller.signal });
+    const rejected = assert.rejects(run, { name: 'AbortError' });
+    try {
+      const call = await until(async () => (await fake.calls()).find(({ prompt }) => prompt.includes('wait fixture')));
+      await assert.rejects(runCodexCliImageGen({ prompt: 'over limit' }), { statusCode: 429 });
+      controller.abort();
+      await rejected;
+      assert.equal(await fs.readFile(path.join(fake.root, `terminated-${call.threadId}`), 'utf8'), 'SIGTERM');
+      assert.throws(() => process.kill(call.pid, 0), { code: 'ESRCH' });
+      await fake.assertClean(call);
+      assert.equal(await runCodexCliImageGen({ prompt: 'slot released' }), IMAGE);
+    } finally {
+      controller.abort();
+      await rejected;
+    }
+  });
+});
+
+test('PNG validator handles native alpha, tRNS, opaque and structurally corrupted PNGs', () => {
+  assert.doesNotThrow(() => assertTransparentPngBytes(RGBA));
+  assert.doesNotThrow(() => assertTransparentPngBytes(png(1, 4), 'image/png'));
+  for (const [color, bytes] of [[0, 2], [2, 6], [3, 1]]) {
+    const withTransparency = png(1, color, Buffer.alloc(bytes));
+    const offset = Buffer.concat([Buffer.alloc(9), withTransparency]).subarray(9);
+    assert.doesNotThrow(() => assertTransparentPngBytes(offset));
+    assert.throws(() => assertTransparentPngBytes(png(1, color)), /没有 Alpha 透明通道/);
+  }
+  assert.throws(() => assertTransparentPngBytes(RGB, 'image/png'), /没有 Alpha 透明通道/);
+  assert.throws(() => assertTransparentPngBytes(RGBA.subarray(0, -5)), /损坏/);
+  assert.throws(() => assertTransparentPngBytes(new Uint8Array(), 'image/webp'), /空白/);
+  assert.throws(() => assertTransparentPngBytes(Buffer.from('not a PNG'), 'image/png'), /损坏/);
+  assert.doesNotThrow(() => assertTransparentPngBytes(Buffer.from('RIFF\x10\x00\x00\x00WEBP'), 'image/webp'));
+});
+
+async function listen(t: TestContext, server: Server): Promise<string> {
+  const address = await new Promise<ReturnType<Server['address']>>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(server.address()); });
+  });
+  t.after(() => new Promise<void>((resolve, reject) => {
+    server.close((err) => err ? reject(err) : resolve());
+    server.closeAllConnections();
+  }));
+  assert.ok(address && typeof address !== 'string');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+type UpstreamCall = { path: string; method?: string; headers: IncomingMessage['headers']; body: Buffer };
+async function makeUpstream(t: TestContext, handler: (call: UpstreamCall, res: ServerResponse) => void) {
+  const calls: UpstreamCall[] = [];
+  const url = await listen(t, createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const call = { path: req.url!, method: req.method, headers: req.headers, body: Buffer.concat(chunks) };
+    calls.push(call);
+    handler(call, res);
+  }));
+  return { url, calls };
+}
+
+function sendJson(res: ServerResponse, data: unknown, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(data));
+}
+
+function imagePayload(bytes = RGBA) {
+  return { data: [{ b64_json: bytes.toString('base64') }] };
+}
+
+test('HTTP imagegen dialects, PNG validation, cancellation and no double-billing retries', async (t) => {
+  const upstream = await makeUpstream(t, (call, res) => {
+    if (call.path.endsWith('/models')) return sendJson(res, { data: [] });
+    if (call.path.endsWith('/chat/completions')) {
+      return sendJson(res, { choices: [{ message: { images: [{ type: 'image_url', image_url: { url: IMAGE } }] } }] });
+    }
+    if (call.path.startsWith('/slow/')) return; // client cancellation must not send a second request
+    const status = Number(call.path.split('/')[1]) || 200;
+    if (status === 400) return sendJson(res, { error: { message: 'Unsupported value: background transparent' } }, 400);
+    if (status !== 200) return sendJson(res, { error: { message: 'stub rejection' } }, status);
+    sendJson(res, imagePayload(call.path.startsWith('/opaque/') ? RGB : RGBA));
+  });
+  const cfg = (prefix = '') => ({ baseUrl: `${upstream.url}${prefix}/v1`, apiKey: 'imagegen-test-key', model: 'gpt-image-2' });
+  const request = { prompt: 'anime portrait', aspectRatio: '3:4', imageSize: '2K' } as const;
+
+  await t.test('OpenAI JSON and edits multipart use size and native transparent PNG', async () => {
+    assert.equal((await generateCharacterViaHttp(cfg(), request)).imageUrl, IMAGE);
+    const gen = upstream.calls.at(-1)!;
+    assert.equal(gen.path, '/v1/images/generations');
+    assert.equal(gen.headers.authorization, 'Bearer imagegen-test-key');
+    const { prompt, ...fields } = JSON.parse(gen.body.toString());
+    assert.deepEqual(fields, { model: 'gpt-image-2', size: '1536x2048', background: 'transparent', output_format: 'png' });
+    assert.match(prompt, /symmetrical front-facing bust-up/);
+    assert.equal(await isolateCharacterBackgroundViaHttp(cfg(), SOURCE), IMAGE);
+    const edit = upstream.calls.at(-1)!;
+    assert.equal(edit.path, '/v1/images/edits');
+    const form = await new Response(new Uint8Array(edit.body), { headers: { 'Content-Type': edit.headers['content-type']! } }).formData();
+    assert.equal(form.get('size'), '1024x1536');
+    assert.equal(form.get('background'), 'transparent');
+    assert.equal(form.get('output_format'), 'png');
+    assert.equal(form.get('aspect_ratio'), null);
+    assert.equal(form.get('resolution'), null);
+    assert.deepEqual(Buffer.from(await (form.get('image') as Blob).arrayBuffer()), RGB);
+    assert.equal(mapHttpImageSize('GPT-IMAGE-2', '1:1', '2K'), '2048x2048');
+    assert.equal(mapHttpImageSize('gpt-image-1.5', '1:1', '2K'), '1024x1024');
+    assert.equal(mapHttpImageSize('codex-imagegen', '2:3', '2K'), '1024x1536');
+  });
+
+  await t.test('VibeShell uses aspect_ratio and resolution, OpenRouter uses chat directly', async () => {
+    await generateCharacterViaHttp(cfg('/vibeshell.ai'), request);
+    const vibe = JSON.parse(upstream.calls.at(-1)!.body.toString());
+    assert.equal(vibe.aspect_ratio, '3:4');
+    assert.equal(vibe.resolution, '2K');
+    assert.equal(vibe.background, 'transparent');
+    assert.equal(vibe.output_format, 'png');
+    assert.equal(vibe.size, undefined);
+    const start = upstream.calls.length;
+    await generateCharacterViaHttp(cfg('/openrouter.ai'), request);
+    assert.deepEqual(upstream.calls.slice(start).map((c) => c.path), ['/openrouter.ai/v1/chat/completions']);
+    assert.deepEqual(JSON.parse(upstream.calls.at(-1)!.body.toString()).modalities, ['image', 'text']);
+  });
+
+  await t.test('only a confirmed endpoint mismatch permits a chat fallback', async () => {
+    for (const status of [500, 502, 429, 401, 403]) {
+      const start = upstream.calls.length;
+      await assert.rejects(generateCharacterViaHttp(cfg(`/${status}`), request), new RegExp(`HTTP ${status}`));
+      await assert.rejects(isolateCharacterBackgroundViaHttp(cfg(`/${status}`), SOURCE), new RegExp(`HTTP ${status}`));
+      assert.deepEqual(upstream.calls.slice(start).map((c) => c.path), [`/${status}/v1/images/generations`, `/${status}/v1/images/edits`]);
+    }
+    for (const status of [404, 405, 501]) {
+      const start = upstream.calls.length;
+      assert.equal((await generateCharacterViaHttp(cfg(`/${status}`), request)).imageUrl, IMAGE);
+      assert.deepEqual(upstream.calls.slice(start).map((c) => c.path), [`/${status}/v1/images/generations`, `/${status}/v1/chat/completions`]);
+    }
+  });
+
+  await t.test('refuses unsupported transparency and opaque PNGs without retry', async () => {
+    const start = upstream.calls.length;
+    await assert.rejects(generateCharacterViaHttp(cfg('/400'), request), /不支持透明背景输出.*codex-cli.*gpt-image-1.5/);
+    await assert.rejects(isolateCharacterBackgroundViaHttp(cfg('/opaque'), SOURCE), /没有 Alpha 透明通道/);
+    assert.deepEqual(upstream.calls.slice(start).map((c) => c.path), ['/400/v1/images/generations', '/opaque/v1/images/edits']);
+  });
+
+  await t.test('client abort stops fetch and /models test consumes no image quota', async () => {
+    const start = upstream.calls.length;
+    const controller = new AbortController();
+    const rejection = assert.rejects(generateCharacterViaHttp(cfg('/slow'), request, controller.signal), { name: 'AbortError' });
+    try {
+      await until(async () => upstream.calls.at(start));
+    } finally {
+      controller.abort();
+      await rejection;
+    }
+    assert.equal((await testHttpImageGenConnection(cfg())).ok, true);
+    assert.deepEqual(upstream.calls.slice(start).map(({ method, path }) => [method, path]), [
+      ['POST', '/slow/v1/images/generations'], ['GET', '/v1/models'],
+    ]);
+  });
+});
+
+function nanoStub(call: UpstreamCall, res: ServerResponse) {
+  if (call.path.endsWith('/chat/completions')) {
+    const { model } = JSON.parse(call.body.toString());
+    if (model === 'vision-fixture') {
+      return sendJson(res, { choices: [{ message: { content: JSON.stringify({
+        hasTwinTails: false, landmarks: { leftEye: { x: 0.42 }, rightEye: { x: 0.58 } },
+      }) } }] });
+    }
+    return sendJson(res, { data: Array.from({ length: 4 }, () => imagePayload().data[0]) });
+  }
+  if (call.path.endsWith('/images/edits')) return sendJson(res, imagePayload());
+  return sendJson(res, { error: 'Unexpected Nano Banana call' }, 500);
+}
+
+function decodeStream(raw: string) {
+  return raw.trim().split('\n\n').map((line) => JSON.parse(line.slice('data: '.length)));
+}
+
+test('Express routes strictly separate codex-imagegen and Nano Banana 3', async (t) => {
+  withEnv(t, {
+    API_PROVIDER: undefined, RELAY_API_KEY: undefined, OPENROUTER_API_KEY: undefined, GEMINI_API_KEY: undefined,
+    API_BASE_URL: undefined, IMAGE_MODEL: undefined, VISION_MODEL: undefined, IMAGEGEN_MODE: undefined,
+    IMAGEGEN_API_KEY: undefined, OPENAI_API_KEY: undefined, IMAGEGEN_BASE_URL: undefined, IMAGEGEN_MODEL: undefined,
+    ALLOW_REMOTE_CODEX_CLI: undefined,
+  });
+  const fake = await fakeCodex(t);
+  const nb = await makeUpstream(t, nanoStub);
+  const imageHttp = await makeUpstream(t, (_call, res) => sendJson(res, imagePayload()));
+  const url = await listen(t, createServer(createApp()));
+  const post = (route: string, body: object, headers: HeadersInit = {}, signal?: AbortSignal) => fetch(`${url}/api/${route}`, {
+    method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...headers }, signal,
+  });
+  const postHeaders = { 'x-api-provider': 'relay', 'x-api-key': 'nano-test-key', 'x-api-base-url': nb.url,
+    'x-image-model': 'nano-fixture', 'x-vision-model': 'vision-fixture' };
+  const imageHeaders = { 'x-imagegen-mode': 'http', 'x-imagegen-api-key': 'imagegen-test-key',
+    'x-imagegen-base-url': imageHttp.url, 'x-imagegen-model': 'codex-imagegen-fixture' };
+
+  await t.test('health reports both channels; CLI connects and generates without a Nano Banana key', async () => {
+    const health = await (await fetch(`${url}/api/health`)).json();
+    assert.equal(health.ok, true);
+    assert.equal(health.provider, 'relay');
+    assert.equal(health.model, 'google/gemini-nano-banana-3');
+    assert.equal(health.visionModel, 'google/gemini-3.8-flash');
+    assert.equal(health.hasServerKey, false);
+    assert.equal(health.hasKey, false);
+    assert.deepEqual(health.imageGen, {
+      mode: 'codex-cli', model: 'codex-imagegen', ready: true, hasServerKey: false, codexCliAvailable: true,
+      codexCliVersion: 'codex-cli 99.0.0-test', codexAuthPresent: true, reason: null,
+    });
+    const connection = await (await post('test-connection', { target: 'imagegen' })).json();
+    assert.equal(connection.ok, true);
+    assert.equal(connection.mode, 'codex-cli');
+    assert.equal((await fake.calls()).length, 0);
+
+    const response = await post('generate-character', { prompt: 'generate route' }, { 'x-codex-bin': '/not/a/real/binary' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { imageUrl: IMAGE, model: 'codex-imagegen' });
+    assert.equal((await fake.calls()).length, 1);
+    assert.equal(nb.calls.length, 0);
+  });
+
+  await t.test('canceling a generation HTTP response terminates the child', async () => {
+    const controller = new AbortController();
+    const rejected = assert.rejects(post('generate-character', { prompt: 'wait fixture express' }, {}, controller.signal), { name: 'AbortError' });
+    try {
+      const call = await until(async () => (await fake.calls()).find(({ prompt }) => prompt.includes('wait fixture express')));
+      controller.abort();
+      await rejected;
+      await until(async () => (await fs.readdir(fake.root)).includes(`terminated-${call.threadId}`) ? true : undefined);
+      await until(async () => (await fs.readdir(path.join(fake.home, 'generated_images'))).includes(call.threadId) ? undefined : true);
+      await fake.assertClean(call);
+    } finally {
+      controller.abort();
+      await rejected;
+    }
+  });
+
+  await t.test('HTTP generation, cutout and connection test ignore Nano Banana config', async () => {
+    const { imageUrl, model } = await (await post('generate-character', {
+      prompt: 'http route', _overrideImageGenConfig: { mode: 'http', http: { model: 'body-override' } },
+    }, imageHeaders)).json();
+    assert.equal(imageUrl, IMAGE);
+    assert.equal(model, 'body-override');
+    assert.equal((await (await post('remove-background', { imageUrl: SOURCE }, imageHeaders)).json()).imageUrl, IMAGE);
+    assert.equal((await (await post('test-connection', { target: 'imagegen' }, imageHeaders)).json()).ok, true);
+    assert.deepEqual(imageHttp.calls.map((c) => c.path), ['/images/generations', '/images/edits', '/models']);
+    assert.equal(nb.calls.length, 0);
+  });
+
+  await t.test('Step 0 cuts out via imagegen and post-processing consumes the cleaned source', async () => {
+    const cutoutStart = imageHttp.calls.length;
+    const nbStart = nb.calls.length;
+    const response = await post('decompose', { imageUrl: SOURCE, removeBgFirst: true }, { ...postHeaders, ...imageHeaders });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type')!, /text\/event-stream/);
+    const events = decodeStream(await response.text());
+    assert.deepEqual(events.slice(0, 2).map((e) => e.stage), ['remove_bg', 'clean_source']);
+    assert.match(events[0].message, /codex-imagegen/);
+    assert.equal(events[1].cleanSourceUrl, IMAGE);
+    const complete = events.at(-1);
+    assert.equal(complete.stage, 'complete');
+    assert.equal(complete.cleanSourceUrl, IMAGE);
+    assert.equal(events.filter((e) => e.stage === 'part_ready').length, 6);
+    assert.ok(complete.parts.some(({ role }: { role: string }) => role === 'eye_closed'));
+    assert.ok(complete.parts.some(({ role }: { role: string }) => role === 'mouth_open'));
+    assert.equal(complete.landmarks.leftEye.x, 0.42);
+    assert.deepEqual(imageHttp.calls.slice(cutoutStart).map((c) => c.path), ['/images/edits']);
+    const postCalls = nb.calls.slice(nbStart);
+    for (const call of postCalls) assert.equal(call.headers.authorization, 'Bearer nano-test-key');
+    assert.deepEqual(postCalls.map((c) => c.path), ['/chat/completions', '/chat/completions', '/images/edits', '/images/edits']);
+    const vision = JSON.parse(postCalls[0].body.toString());
+    assert.equal(vision.model, 'vision-fixture');
+    assert.equal(vision.messages[0].content[0].image_url.url, IMAGE);
+    assert.equal(JSON.parse(postCalls[1].body.toString()).model, 'nano-fixture');
+  });
+
+  await t.test('validates required engines before SSE; postprocess-only has no imagegen dependency', async () => {
+    const nbStart = nb.calls.length;
+    const imageStart = imageHttp.calls.length;
+    const result = await post('decompose', { imageUrl: SOURCE, removeBgFirst: true }, { ...postHeaders, 'x-imagegen-mode': 'http' });
+    assert.equal(result.status, 401);
+    assert.match(result.headers.get('content-type')!, /application\/json/);
+    assert.match((await result.json()).error, /codex-imagegen HTTP API Key/);
+    assert.equal((await post('decompose', { imageUrl: SOURCE, removeBgFirst: true }, imageHeaders)).status, 401);
+    assert.equal(nb.calls.length, nbStart);
+    assert.equal(imageHttp.calls.length, imageStart);
+    const postOnly = await post('decompose', { imageUrl: SOURCE, removeBgFirst: false, mode: 'full-parts' }, {
+      ...postHeaders, 'x-imagegen-mode': 'http',
+    });
+    assert.equal(postOnly.status, 200);
+    const events = decodeStream(await postOnly.text());
+    assert.ok(!events.some((ev) => ev.stage === 'remove_bg'));
+    assert.equal(events.at(-1).stage, 'complete');
+    assert.ok(events.at(-1).parts.length > 6);
+    assert.equal(imageHttp.calls.length, imageStart);
+  });
+
+  await t.test('landmarks, regeneration and the legacy default connection test use only Nano Banana', async () => {
+    const nbStart = nb.calls.length;
+    const imageStart = imageHttp.calls.length;
+    const settings = { ...postHeaders, 'x-imagegen-mode': 'http' };
+    const { landmarks } = await (await post('detect-landmarks', { imageUrl: SOURCE }, settings)).json();
+    assert.equal(landmarks.leftEye.x, 0.42);
+    const { part } = await (await post('regenerate-part', { sourceImageUrl: SOURCE, role: 'mouth_open', landmarks }, settings)).json();
+    assert.equal(part.role, 'mouth_open');
+    assert.equal(part.source, 'nano-banana-3');
+    assert.equal((await (await post('test-connection', {}, settings)).json()).ok, true);
+    assert.deepEqual(nb.calls.slice(nbStart).map((c) => c.path), ['/chat/completions', '/images/edits', '/chat/completions']);
+    assert.equal(imageHttp.calls.length, imageStart);
+  });
+
+  await t.test('server HTTP imagegen credentials are not forwarded to a client upstream override', async () => {
+    withEnv(t, { IMAGEGEN_API_KEY: 'server-test-key', IMAGEGEN_BASE_URL: imageHttp.url });
+    const response = await post('generate-character', { prompt: 'never forwarded' }, {
+      'x-imagegen-mode': 'http', 'x-imagegen-base-url': nb.url,
+    });
+    assert.equal(response.status, 401);
+    assert.match((await response.json()).error, /HTTP API Key/);
+  });
+});
+
+test('loopback helper accepts only the three local socket forms', () => {
+  for (const addr of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) assert.equal(isLoopbackAddress(addr), true);
+  for (const addr of ['192.168.1.25', '127.0.0.2', '::ffff:192.168.1.25', undefined, null]) assert.equal(isLoopbackAddress(addr), false);
+});
+
+test('Worker defaults to HTTP, rejects CLI before streaming and preserves Step 0 order', async (t) => {
+  const nb = await makeUpstream(t, nanoStub);
+  const imageHttp = await makeUpstream(t, (_call, res) => sendJson(res, imagePayload()));
+  const env: WorkerEnv = {
+    ASSETS: { fetch: async () => new Response('Asset') },
+    IMAGEGEN_BASE_URL: imageHttp.url, IMAGEGEN_API_KEY: 'worker-imagegen-fixture',
+    API_BASE_URL: nb.url, RELAY_API_KEY: 'worker-nano-fixture', IMAGE_MODEL: 'nano-fixture', VISION_MODEL: 'vision-fixture',
+  };
+  const pending: Promise<unknown>[] = [];
+  const run = (route: string, body?: object, headers?: Record<string, string>) => worker.fetch(new Request(`https://worker.example/api/${route}`, {
+    method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined,
+  }), env, { waitUntil: (p) => pending.push(p), passThroughOnException() {} });
+  const health = await (await run('health')).json();
+  assert.equal(health.imageGen.mode, 'http');
+  assert.equal(health.imageGen.ready, true);
+  const refused = await run('decompose', { imageUrl: SOURCE, removeBgFirst: true }, { 'x-imagegen-mode': 'codex-cli' });
+  assert.equal(refused.status, 400);
+  assert.match(refused.headers.get('content-type')!, /application\/json/);
+  assert.match((await refused.json()).error, /Workers 无法调用本机 Codex CLI/);
+  assert.equal(nb.calls.length, 0);
+  const response = await run('decompose', { imageUrl: SOURCE, removeBgFirst: true });
+  const events = decodeStream(await response.text());
+  assert.deepEqual(events.slice(0, 3).map((ev) => ev.stage), ['remove_bg', 'clean_source', 'landmarks']);
+  assert.equal(events.at(-1).stage, 'complete');
+  assert.equal(events.at(-1).cleanSourceUrl, IMAGE);
+  assert.deepEqual(imageHttp.calls.map((c) => c.path), ['/images/edits']);
+  assert.ok(nb.calls.every((c) => c.headers.authorization === 'Bearer worker-nano-fixture'));
+  await Promise.all(pending);
+});
+
+test('v5 loads v4 relay and Google profiles independently, including the active provider', () => {
+  const v4 = {
+    activeProvider: 'google',
+    relay: { apiKey: 'test-relay', baseUrl: 'https://relay.example/v1', imageModel: 'relay-image', visionModel: 'relay-vision' },
+    google: { apiKey: 'test-google', imageModel: 'google-image', visionModel: 'google-vision' },
+  };
+  const profiles = migrateProfilesFromRaw({ v4: JSON.stringify(v4) });
+  assert.deepEqual(profiles, { ...v4, imageGen: {
+    mode: 'codex-cli', cliModel: '', http: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'codex-imagegen' },
+  } });
+  const v5ImageGen = { ...profiles.imageGen, mode: 'http', http: { ...profiles.imageGen.http, apiKey: 'test-imagegen' } };
+  assert.deepEqual(migrateProfilesFromRaw({ v5: JSON.stringify({ ...v4, imageGen: v5ImageGen }), v4: JSON.stringify(v4) }).imageGen, v5ImageGen);
+  const v3 = migrateProfilesFromRaw({ v3: JSON.stringify({ provider: 'relay', ...v4.relay }) });
+  assert.deepEqual(v3.relay, v4.relay);
+  assert.equal(v3.google.apiKey, '');
+  const legacy = migrateProfilesFromRaw({ legacyKey: 'AIza-fake-legacy' });
+  assert.equal(legacy.activeProvider, 'google');
+  assert.equal(legacy.relay.apiKey, '');
+  assert.equal(legacy.google.apiKey, 'AIza-fake-legacy');
+});

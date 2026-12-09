@@ -5,15 +5,16 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -n API,WEB -c magenta,cyan \"tsx watch server/index.ts\" \"vite\"",
+    "dev": "concurrently -n API,WEB -c magenta,cyan \"tsx watch server/index.ts\" \"vite --host 127.0.0.1\"",
     "dev:api": "tsx watch server/index.ts",
-    "dev:web": "vite",
+    "dev:web": "vite --host 127.0.0.1",
     "start": "tsx server/index.ts",
     "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
     "deploy:cf": "vite build && wrangler deploy",
     "dev:cf": "vite build && wrangler dev",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts"
   },
   "repository": {
     "type": "git",

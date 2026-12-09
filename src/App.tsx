@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   Download,
@@ -36,8 +36,7 @@ import { ParamSidebar } from './components/ParamSidebar';
 import { CreatorModal } from './components/CreatorModal';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import {
-  type ApiProviderMode,
-  PROVIDER_DEFAULTS,
+  type HealthResponse,
   checkApiHealth,
   regeneratePartApi,
 } from './services/api';
@@ -72,9 +71,14 @@ export default function App() {
 
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [hasServerKey, setHasServerKey] = useState(false);
-  const [hasApiKey, setHasApiKey] = useState(false);
-  const [activeProvider, setActiveProvider] = useState<ApiProviderMode>('relay');
+  const [apiHealth, setApiHealth] = useState<HealthResponse | null>(null);
+  const healthRequest = useRef<AbortController | null>(null);
+  const imageGenHealth = apiHealth?.imageGen ?? null;
+  const hasImageGenReady = imageGenHealth?.ready ?? false;
+  const hasPostProcessKey = apiHealth?.hasKey ?? false;
+  const apiStatus = hasImageGenReady
+    ? (hasPostProcessKey ? '双引擎就绪' : '生图就绪 · 待配拆件')
+    : (hasPostProcessKey ? '拆件就绪 · 待配生图' : 'API 设置');
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -86,19 +90,28 @@ export default function App() {
   }, []);
 
   const refreshHealth = useCallback(async () => {
+    healthRequest.current?.abort();
+    const controller = new AbortController();
+    healthRequest.current = controller;
     try {
-      const h = await checkApiHealth();
-      setHasServerKey(h.hasServerKey);
-      setHasApiKey(h.hasKey);
-      if (h.provider) setActiveProvider(h.provider);
-    } catch {
-      // ignore offline health check
+      const health = await checkApiHealth(undefined, controller.signal);
+      if (!controller.signal.aborted) setApiHealth(health);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setApiHealth(null);
+      console.warn('[KomaRig] API 状态检查失败。', err instanceof Error ? err.name : '请求失败');
     }
   }, []);
 
   useEffect(() => {
-    refreshHealth();
+    void refreshHealth();
+    return () => healthRequest.current?.abort();
   }, [refreshHealth]);
+
+  const openApiSettings = () => {
+    setSettingsOpen(true);
+    void refreshHealth();
+  };
 
   const handleParamChange = useCallback(<K extends keyof RigParams>(key: K, value: RigParams[K]) => {
     setParams((prev) => ({ ...prev, [key]: value }));
@@ -226,7 +239,7 @@ export default function App() {
   return (
     <div className="w-screen h-screen flex flex-col overflow-hidden bg-[#F4F1EA] text-[#1A1917]">
       {/* TOP FULL-WIDTH ATELIER COMMAND BAR */}
-      <header className="h-[54px] shrink-0 bg-white border-b border-[#E4DFD5] px-4 flex items-center justify-between gap-3 z-30">
+      <header className="shrink-0 bg-white border-b border-[#E4DFD5] px-3 py-2 sm:px-4 sm:py-0 sm:h-[54px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 z-30">
         {/* Left: Brand Identity */}
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-2.5">
@@ -250,7 +263,7 @@ export default function App() {
         </div>
 
         {/* Center: Segmented Stage Controls & Backdrop Swatches */}
-        <div className="hidden lg:flex items-center gap-2.5">
+        <div className="hidden xl:flex items-center gap-2.5">
           <div className="inline-flex items-center rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] p-0.5">
             {stageToggleButtons.map((btn) => {
               const Icon = btn.icon;
@@ -302,26 +315,28 @@ export default function App() {
         </div>
 
         {/* Right: Telemetry, Settings, Export & Create CTA */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center justify-end gap-2 sm:shrink-0">
           <div className="hidden xl:flex items-center gap-1.5 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] px-2 py-1 font-mono-num text-[11px] text-[#4C4843]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#1F8A5B]" />
             {fps} FPS
           </div>
 
           <button
-            onClick={() => setSettingsOpen(true)}
+            onClick={openApiSettings}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition cursor-pointer ${
-              hasApiKey
+              hasImageGenReady && hasPostProcessKey
                 ? 'border-[#1F8A5B]/30 bg-[#1F8A5B]/8 text-[#166A45] hover:bg-[#1F8A5B]/15'
                 : 'border-[#E2DDD3] bg-white text-[#4C4843] hover:border-[#254EDB]/40 hover:text-[#254EDB]'
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />
-            {hasApiKey ? `${PROVIDER_DEFAULTS[activeProvider]?.shortLabel || 'API'} 已连` : 'API 设置'}
+            {apiStatus}
           </button>
 
           <button
             onClick={handleExportZip}
+            aria-label="导出部件"
+            title="导出部件"
             disabled={isExporting}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#1A1917]/30 px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer disabled:opacity-50"
           >
@@ -330,7 +345,7 @@ export default function App() {
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}
-            导出部件
+            <span className="hidden sm:inline">导出部件</span>
           </button>
 
           <button
@@ -349,7 +364,7 @@ export default function App() {
         <PartsLayerRail
           model={model}
           highlightedPartId={highlightedPartId}
-          hasApiKey={hasApiKey}
+          hasApiKey={hasPostProcessKey}
           onTogglePartVisible={handleTogglePartVisible}
           onMovePartZ={handleMovePartZ}
           onHighlightPart={setHighlightedPartId}
@@ -489,16 +504,18 @@ export default function App() {
       {/* CREATOR & DECOMPOSER STUDIO MODAL */}
       <CreatorModal
         open={creatorOpen}
-        hasApiKey={hasApiKey}
+        hasImageGenReady={hasImageGenReady}
+        hasPostProcessKey={hasPostProcessKey}
         onClose={() => setCreatorOpen(false)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={openApiSettings}
         onModelReady={handleModelReady}
       />
 
       {/* API SETTINGS MODAL */}
       <ApiSettingsModal
         open={settingsOpen}
-        hasServerKey={hasServerKey}
+        hasServerKey={apiHealth?.hasServerKey ?? false}
+        imageGenHealth={imageGenHealth}
         onClose={() => setSettingsOpen(false)}
         onKeySaved={refreshHealth}
       />

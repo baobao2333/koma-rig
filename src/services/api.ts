@@ -1,3 +1,5 @@
+import { DEFAULT_IMAGEGEN_HTTP_BASE_URL, DEFAULT_IMAGEGEN_MODEL } from '../../server/codexImageGenHttp.js';
+import type { GenerateCharacterRequest, ImageGenConnectionResult, ImageGenHealth, ImageGenMode } from '../../server/codexImageGenHttp.js';
 import type { AvatarLandmarks, DecomposeProgressEvent, PartRole, RigPart } from '../types/rig';
 
 export type ApiProviderMode = 'relay' | 'google';
@@ -23,15 +25,29 @@ export interface GoogleProfile {
   visionModel: string;
 }
 
+export interface ImageGenProfile {
+  mode: ImageGenMode;
+  cliModel: string;
+  http: { apiKey: string; baseUrl: string; model: string };
+}
+
 export interface StoredApiProfiles {
   activeProvider: ApiProviderMode;
   relay: RelayProfile;
   google: GoogleProfile;
+  imageGen: ImageGenProfile;
 }
 
 const LEGACY_KEY_STORAGE = 'nano_live2d_gemini_api_key';
 const LEGACY_CONFIG_V3 = 'nano_live2d_api_config_v3';
-const PROFILES_STORAGE = 'nano_live2d_api_profiles_v4';
+const LEGACY_PROFILES_V4 = 'nano_live2d_api_profiles_v4';
+const PROFILES_STORAGE = 'nano_live2d_api_profiles_v5';
+
+export const IMAGEGEN_HTTP_PRESETS = [
+  { label: 'OpenAI / 代理 · codex-imagegen', baseUrl: DEFAULT_IMAGEGEN_HTTP_BASE_URL, model: DEFAULT_IMAGEGEN_MODEL },
+  { label: 'OpenAI · gpt-image-1.5 原生透明', baseUrl: DEFAULT_IMAGEGEN_HTTP_BASE_URL, model: 'gpt-image-1.5' },
+  { label: 'VibeShell 中转 · codex-imagegen', baseUrl: 'https://vibeshell.ai/v1', model: DEFAULT_IMAGEGEN_MODEL },
+];
 
 export const RELAY_PRESETS = [
   {
@@ -89,9 +105,14 @@ export const PROVIDER_DEFAULTS: Record<
   },
 };
 
-export function getDefaultProfiles(): StoredApiProfiles {
+export function getDefaultProfiles(imageGenMode: ImageGenMode = 'codex-cli'): StoredApiProfiles {
   return {
     activeProvider: 'relay',
+    imageGen: {
+      mode: imageGenMode,
+      cliModel: '',
+      http: { apiKey: '', baseUrl: DEFAULT_IMAGEGEN_HTTP_BASE_URL, model: DEFAULT_IMAGEGEN_MODEL },
+    },
     relay: {
       apiKey: '',
       baseUrl: PROVIDER_DEFAULTS.relay.baseUrl,
@@ -106,101 +127,91 @@ export function getDefaultProfiles(): StoredApiProfiles {
   };
 }
 
-export function getStoredApiProfiles(): StoredApiProfiles {
-  const defaults = getDefaultProfiles();
+function parseStoredObject<T>(raw?: string | null): T | undefined {
+  if (!raw) return undefined;
   try {
-    const raw = localStorage.getItem(PROFILES_STORAGE);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        activeProvider: parsed?.activeProvider === 'google' ? 'google' : 'relay',
-        relay: {
-          apiKey: typeof parsed?.relay?.apiKey === 'string' ? parsed.relay.apiKey : '',
-          baseUrl:
-            typeof parsed?.relay?.baseUrl === 'string' && parsed.relay.baseUrl.trim()
-              ? parsed.relay.baseUrl
-              : defaults.relay.baseUrl,
-          imageModel:
-            typeof parsed?.relay?.imageModel === 'string' && parsed.relay.imageModel.trim()
-              ? parsed.relay.imageModel
-              : defaults.relay.imageModel,
-          visionModel:
-            typeof parsed?.relay?.visionModel === 'string' && parsed.relay.visionModel.trim()
-              ? parsed.relay.visionModel
-              : defaults.relay.visionModel,
-        },
-        google: {
-          apiKey: typeof parsed?.google?.apiKey === 'string' ? parsed.google.apiKey : '',
-          imageModel:
-            typeof parsed?.google?.imageModel === 'string' && parsed.google.imageModel.trim()
-              ? parsed.google.imageModel
-              : defaults.google.imageModel,
-          visionModel:
-            typeof parsed?.google?.visionModel === 'string' && parsed.google.visionModel.trim()
-              ? parsed.google.visionModel
-              : defaults.google.visionModel,
-        },
-      };
-    }
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as T : undefined;
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    console.warn('[KomaRig] 已保存的 API 配置不是有效的 JSON。');
+    return undefined;
+  }
+}
 
-    // One-time migration from v3 or legacy single-key storage (strictly separated by key type)
-    const v3Raw = localStorage.getItem(LEGACY_CONFIG_V3);
-    if (v3Raw) {
-      const p = JSON.parse(v3Raw);
-      const isGoogle = p?.provider === 'google';
-      const key = typeof p?.apiKey === 'string' ? p.apiKey.trim() : '';
-      return {
-        activeProvider: isGoogle ? 'google' : 'relay',
-        relay: {
-          ...defaults.relay,
-          apiKey: isGoogle ? '' : key,
-          baseUrl: !isGoogle && p?.baseUrl ? p.baseUrl : defaults.relay.baseUrl,
-          imageModel: !isGoogle && p?.imageModel ? p.imageModel : defaults.relay.imageModel,
-          visionModel: !isGoogle && p?.visionModel ? p.visionModel : defaults.relay.visionModel,
-        },
-        google: {
-          ...defaults.google,
-          apiKey: isGoogle ? key : '',
-          imageModel: isGoogle && p?.imageModel ? p.imageModel : defaults.google.imageModel,
-          visionModel: isGoogle && p?.visionModel ? p.visionModel : defaults.google.visionModel,
-        },
-      };
-    }
+function normalizeProfiles(parsed: Partial<StoredApiProfiles>, defaultMode?: ImageGenMode): StoredApiProfiles {
+  const defaults = getDefaultProfiles(defaultMode);
+  const field = (value: unknown, fallback = '') => typeof value === 'string' ? value.trim() || fallback : fallback;
+  return {
+    activeProvider: parsed.activeProvider === 'google' ? 'google' : 'relay',
+    relay: {
+      apiKey: field(parsed.relay?.apiKey),
+      baseUrl: field(parsed.relay?.baseUrl, defaults.relay.baseUrl),
+      imageModel: field(parsed.relay?.imageModel, defaults.relay.imageModel),
+      visionModel: field(parsed.relay?.visionModel, defaults.relay.visionModel),
+    },
+    google: {
+      apiKey: field(parsed.google?.apiKey),
+      imageModel: field(parsed.google?.imageModel, defaults.google.imageModel),
+      visionModel: field(parsed.google?.visionModel, defaults.google.visionModel),
+    },
+    imageGen: {
+      mode: parsed.imageGen?.mode === 'http' || parsed.imageGen?.mode === 'codex-cli' ? parsed.imageGen.mode : defaults.imageGen.mode,
+      cliModel: field(parsed.imageGen?.cliModel),
+      http: {
+        apiKey: field(parsed.imageGen?.http?.apiKey),
+        baseUrl: field(parsed.imageGen?.http?.baseUrl, defaults.imageGen.http.baseUrl),
+        model: field(parsed.imageGen?.http?.model, defaults.imageGen.http.model),
+      },
+    },
+  };
+}
 
-    const legacyKey = (localStorage.getItem(LEGACY_KEY_STORAGE) || '').trim();
-    if (legacyKey) {
-      if (legacyKey.startsWith('AIza')) {
-        return { ...defaults, activeProvider: 'google', google: { ...defaults.google, apiKey: legacyKey } };
-      }
-      return { ...defaults, activeProvider: 'relay', relay: { ...defaults.relay, apiKey: legacyKey } };
-    }
-  } catch {
-    // ignore storage errors
+type RawProfiles = { v5?: string | null; v4?: string | null; v3?: string | null; legacyKey?: string | null };
+
+export function migrateProfilesFromRaw(raw: RawProfiles, defaultMode?: ImageGenMode): StoredApiProfiles {
+  const saved = parseStoredObject<StoredApiProfiles>(raw.v5) ?? parseStoredObject<Omit<StoredApiProfiles, 'imageGen'>>(raw.v4);
+  if (saved) return normalizeProfiles(saved, defaultMode);
+
+  const v3 = parseStoredObject<ApiConnectionConfig>(raw.v3);
+  if (v3) {
+    return normalizeProfiles(v3.provider === 'google'
+      ? { activeProvider: 'google', google: v3 }
+      : { activeProvider: 'relay', relay: v3 }, defaultMode);
+  }
+
+  const defaults = getDefaultProfiles(defaultMode);
+  const legacyKey = raw.legacyKey?.trim();
+  if (legacyKey) {
+    defaults.activeProvider = legacyKey.startsWith('AIza') ? 'google' : 'relay';
+    defaults[defaults.activeProvider].apiKey = legacyKey;
   }
   return defaults;
 }
 
-export function setStoredApiProfiles(profiles: StoredApiProfiles): void {
+function readStoredProfiles(): RawProfiles {
   try {
-    const defaults = getDefaultProfiles();
-    const cleaned: StoredApiProfiles = {
-      activeProvider: profiles.activeProvider === 'google' ? 'google' : 'relay',
-      relay: {
-        apiKey: profiles.relay.apiKey.trim(),
-        baseUrl: profiles.relay.baseUrl.trim() || defaults.relay.baseUrl,
-        imageModel: profiles.relay.imageModel.trim() || defaults.relay.imageModel,
-        visionModel: profiles.relay.visionModel.trim() || defaults.relay.visionModel,
-      },
-      google: {
-        apiKey: profiles.google.apiKey.trim(),
-        imageModel: profiles.google.imageModel.trim() || defaults.google.imageModel,
-        visionModel: profiles.google.visionModel.trim() || defaults.google.visionModel,
-      },
+    return {
+      v5: localStorage.getItem(PROFILES_STORAGE),
+      v4: localStorage.getItem(LEGACY_PROFILES_V4),
+      v3: localStorage.getItem(LEGACY_CONFIG_V3),
+      legacyKey: localStorage.getItem(LEGACY_KEY_STORAGE),
     };
-    localStorage.setItem(PROFILES_STORAGE, JSON.stringify(cleaned));
-  } catch {
-    // ignore storage errors
+  } catch (err) {
+    if (!(err instanceof DOMException) || err.name !== 'SecurityError') throw err;
+    console.warn('[KomaRig] 浏览器不允许访问本地 API 配置。');
+    return {};
   }
+}
+
+export function getStoredApiProfiles(defaultMode?: ImageGenMode): StoredApiProfiles {
+  return migrateProfilesFromRaw(readStoredProfiles(), defaultMode);
+}
+
+export function setStoredApiProfiles(profiles: StoredApiProfiles, saveImageGen = true): void {
+  const { imageGen, ...postProcess } = normalizeProfiles(profiles);
+  const priorImageGen = saveImageGen ? imageGen : parseStoredObject<StoredApiProfiles>(readStoredProfiles().v5)?.imageGen;
+  localStorage.setItem(PROFILES_STORAGE, JSON.stringify({ ...postProcess, imageGen: priorImageGen }));
 }
 
 export function getActiveApiConfig(profiles?: StoredApiProfiles): ApiConnectionConfig {
@@ -227,8 +238,10 @@ export function getStoredApiConfig(): ApiConnectionConfig {
   return getActiveApiConfig();
 }
 
-function buildHeaders(override?: ApiConnectionConfig): HeadersInit {
-  const cfg = override || getStoredApiConfig();
+function buildHeaders(override?: ApiConnectionConfig, imageGenOverride?: ImageGenProfile): HeadersInit {
+  const raw = readStoredProfiles();
+  const profiles = migrateProfilesFromRaw(raw);
+  const cfg = override || getActiveApiConfig(profiles);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-api-provider': cfg.provider,
@@ -237,6 +250,19 @@ function buildHeaders(override?: ApiConnectionConfig): HeadersInit {
   if (cfg.baseUrl.trim()) headers['x-api-base-url'] = cfg.baseUrl.trim();
   if (cfg.imageModel.trim()) headers['x-image-model'] = cfg.imageModel.trim();
   if (cfg.visionModel.trim()) headers['x-vision-model'] = cfg.visionModel.trim();
+
+  // Until the user saves a choice, use the server's runtime-specific defaults.
+  const imageGen = imageGenOverride ?? (parseStoredObject<StoredApiProfiles>(raw.v5)?.imageGen ? profiles.imageGen : undefined);
+  if (imageGen) {
+    headers['x-imagegen-mode'] = imageGen.mode;
+    if (imageGen.mode === 'codex-cli') {
+      if (imageGen.cliModel.trim()) headers['x-imagegen-cli-model'] = imageGen.cliModel.trim();
+    } else {
+      if (imageGen.http.apiKey.trim()) headers['x-imagegen-api-key'] = imageGen.http.apiKey.trim();
+      if (imageGen.http.baseUrl.trim()) headers['x-imagegen-base-url'] = imageGen.http.baseUrl.trim();
+      if (imageGen.http.model.trim()) headers['x-imagegen-model'] = imageGen.http.model.trim();
+    }
+  }
   return headers;
 }
 
@@ -247,10 +273,11 @@ export interface HealthResponse {
   visionModel: string;
   hasServerKey: boolean;
   hasKey: boolean;
+  imageGen: ImageGenHealth;
 }
 
-export async function checkApiHealth(): Promise<HealthResponse> {
-  const res = await fetch('/api/health', { headers: buildHeaders() });
+export async function checkApiHealth(imageGen?: ImageGenProfile, signal?: AbortSignal): Promise<HealthResponse> {
+  const res = await fetch('/api/health', { headers: buildHeaders(undefined, imageGen), signal });
   if (!res.ok) throw new Error('API 服务不可用');
   return res.json();
 }
@@ -266,7 +293,7 @@ export async function testConnectionApi(cfg: ApiConnectionConfig): Promise<{
   const res = await fetch('/api/test-connection', {
     method: 'POST',
     headers: buildHeaders(cfg),
-    body: JSON.stringify({ _overrideConfig: cfg }),
+    body: JSON.stringify({ target: 'postprocess', _overrideConfig: cfg }),
   });
   const data = await res.json();
   if (!res.ok || !data?.ok) {
@@ -275,11 +302,18 @@ export async function testConnectionApi(cfg: ApiConnectionConfig): Promise<{
   return data;
 }
 
-export async function generateCharacterApi(params: {
-  prompt: string;
-  aspectRatio?: '3:4' | '1:1' | '2:3';
-  imageSize?: '1K' | '2K';
-}): Promise<{ imageUrl: string; text?: string; model: string }> {
+export async function testImageGenConnectionApi(cfg: ImageGenProfile): Promise<ImageGenConnectionResult> {
+  const res = await fetch('/api/test-connection', {
+    method: 'POST',
+    headers: buildHeaders(undefined, cfg),
+    body: JSON.stringify({ target: 'imagegen' }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.ok) throw new Error(data?.error || data?.message || '生图渠道连接测试失败');
+  return data;
+}
+
+export async function generateCharacterApi(params: GenerateCharacterRequest): Promise<{ imageUrl: string; model: string }> {
   const res = await fetch('/api/generate-character', {
     method: 'POST',
     headers: buildHeaders(),
@@ -324,14 +358,10 @@ export async function decomposeCharacterStreamApi(
   });
 
   if (!res.ok) {
-    let errMsg = '拆件请求失败';
-    try {
-      const json = await res.json();
-      if (json?.error) errMsg = json.error;
-    } catch {
-      // ignore
-    }
-    throw new Error(errMsg);
+    const message = `拆件请求失败（HTTP ${res.status}）`;
+    if (!res.headers.get('content-type')?.includes('application/json')) throw new Error(message);
+    const { error } = await res.json();
+    throw new Error(error || message);
   }
 
   const reader = res.body?.getReader();
@@ -360,12 +390,8 @@ export async function decomposeCharacterStreamApi(
       if (ev.stage === 'error' || ev.error) {
         throw new Error(ev.error || 'Nano Banana 3 拆件出错');
       }
-      if (ev.stage === 'complete' && ev.parts && ev.landmarks) {
-        finalResult = {
-          parts: ev.parts,
-          landmarks: ev.landmarks,
-          cleanSourceUrl: ev.cleanSourceUrl || payload.imageUrl,
-        };
+      if (ev.stage === 'complete' && ev.parts && ev.landmarks && ev.cleanSourceUrl) {
+        finalResult = { parts: ev.parts, landmarks: ev.landmarks, cleanSourceUrl: ev.cleanSourceUrl };
       }
     }
   }
