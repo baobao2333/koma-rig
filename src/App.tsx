@@ -9,7 +9,7 @@ import {
   Video,
   RotateCcw,
   Loader2,
-  Plus,
+  ImagePlus,
   MousePointer2,
   Eye,
   Wind,
@@ -33,7 +33,11 @@ import {
   EXPRESSION_PRESETS,
   MOTION_PRESETS,
 } from './engine/presets';
-import { SAKURA_PRESET_MODEL } from './engine/defaultPreset';
+import {
+  DEFAULT_PRESET_MODEL,
+  getBuiltinPresetById,
+  isBuiltinPresetId,
+} from './engine/defaultPreset';
 import { Live2DStage } from './components/Live2DStage';
 import { PartsLayerRail } from './components/PartsLayerRail';
 import { ParamSidebar } from './components/ParamSidebar';
@@ -84,7 +88,7 @@ const STAGE_SWATCHES: Array<{ id: StageBackground; label: string; color: string;
 ];
 
 export default function App() {
-  const [model, setModel] = useState<AvatarModel>(SAKURA_PRESET_MODEL);
+  const [model, setModel] = useState<AvatarModel>(DEFAULT_PRESET_MODEL);
   const [params, setParams] = useState<RigParams>({ ...DEFAULT_RIG_PARAMS });
   const [liveParams, setLiveParams] = useState<RigParams>({ ...DEFAULT_RIG_PARAMS });
   const [activeExpression, setActiveExpression] = useState<ExpressionId>('normal');
@@ -117,10 +121,12 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [isExportingAll, setIsExportingAll] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [isStageDragOver, setIsStageDragOver] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const importInputRef = useRef<HTMLInputElement>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const dragDepthRef = useRef(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -143,7 +149,14 @@ export default function App() {
       const records = await refreshHistoryLists();
       if (cancelled) return;
       const savedActiveId = getActiveModelId();
-      if (savedActiveId && savedActiveId !== SAKURA_PRESET_MODEL.id) {
+      if (savedActiveId) {
+        const builtin = getBuiltinPresetById(savedActiveId);
+        if (builtin) {
+          if (builtin.id !== DEFAULT_PRESET_MODEL.id) {
+            setModel(builtin);
+          }
+          return;
+        }
         const loaded = await loadHistoryModel(savedActiveId);
         if (cancelled) return;
         if (loaded) {
@@ -164,7 +177,7 @@ export default function App() {
 
   const schedulePersistModelEdit = useCallback(
     (updatedModel: AvatarModel) => {
-      if (updatedModel.id === SAKURA_PRESET_MODEL.id) return;
+      if (isBuiltinPresetId(updatedModel.id)) return;
       if (autoSaveTimerRef.current) {
         window.clearTimeout(autoSaveTimerRef.current);
       }
@@ -524,11 +537,15 @@ export default function App() {
     [applyModelToStage, model.id, refreshHistoryLists, showToast]
   );
 
-  const handleSelectPreset = useCallback(() => {
-    applyModelToStage(SAKURA_PRESET_MODEL);
-    setHistoryOpen(false);
-    showToast(`已切换到内置示例「${SAKURA_PRESET_MODEL.name}」`);
-  }, [applyModelToStage, showToast]);
+  const handleSelectPreset = useCallback(
+    (presetId: string) => {
+      const target = getBuiltinPresetById(presetId) || DEFAULT_PRESET_MODEL;
+      applyModelToStage(target);
+      setHistoryOpen(false);
+      showToast(`已切换到内置示例「${target.name}」`);
+    },
+    [applyModelToStage, showToast]
+  );
 
   const handleRenameHistoryRecord = useCallback(
     async (id: string, nextName: string) => {
@@ -557,10 +574,10 @@ export default function App() {
             if (fallback) {
               applyModelToStage(fallback);
             } else {
-              applyModelToStage(SAKURA_PRESET_MODEL);
+              applyModelToStage(DEFAULT_PRESET_MODEL);
             }
           } else {
-            applyModelToStage(SAKURA_PRESET_MODEL);
+            applyModelToStage(DEFAULT_PRESET_MODEL);
           }
         }
         showToast('已删除该历史记录');
@@ -575,8 +592,8 @@ export default function App() {
     try {
       await clearAllHistory();
       await refreshHistoryLists();
-      if (model.id !== SAKURA_PRESET_MODEL.id) {
-        applyModelToStage(SAKURA_PRESET_MODEL);
+      if (!isBuiltinPresetId(model.id)) {
+        applyModelToStage(DEFAULT_PRESET_MODEL);
       }
       showToast('已清空所有自定义历史记录');
     } catch {
@@ -606,6 +623,135 @@ export default function App() {
     [refreshHistoryLists]
   );
 
+  // Instant drag-and-drop or Ctrl+V paste on the main workspace to replace illustration or import .zip
+  const handleQuickWorkspaceFile = useCallback(
+    async (file: File, fallbackName?: string) => {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.zip') || lower.endsWith('.json')) {
+        await handleImportFile(file);
+        return;
+      }
+      if (!file.type.startsWith('image/')) {
+        showToast('请拖入 PNG / JPG / WebP 人物立绘，或 KomaRig .zip 资产包');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        showToast('图片体积超过 15MB 上限，请压缩或裁剪后再上传');
+        return;
+      }
+
+      const resolvedName =
+        (file.name ? file.name.replace(/\.[^.]+$/, '') : '') || fallbackName || '剪贴板立绘';
+
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('无法读取图片'));
+        reader.readAsDataURL(file);
+      }).catch(() => '');
+      if (!dataUrl) {
+        showToast('读取图片失败，请重试');
+        return;
+      }
+
+      const dims = await new Promise<{ w: number; h: number }>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve({ w: img.naturalWidth || 864, h: img.naturalHeight || 1152 });
+        img.onerror = () => resolve({ w: 864, h: 1152 });
+        img.src = dataUrl;
+      });
+
+      const saved = await saveUploadDraft({
+        imageUrl: dataUrl,
+        name: resolvedName,
+        width: dims.w,
+        height: dims.h,
+      });
+      await refreshHistoryLists();
+
+      setSelectedDraftForCreator(
+        saved || {
+          id: `temp-${Date.now()}`,
+          name: resolvedName,
+          imageUrl: dataUrl,
+          thumbnailUrl: dataUrl,
+          width: dims.w,
+          height: dims.h,
+          createdAt: Date.now(),
+          sizeBytes: file.size,
+        }
+      );
+      setHistoryOpen(false);
+      setCreatorOpen(true);
+    },
+    [handleImportFile, refreshHistoryLists, showToast]
+  );
+
+  // Global Ctrl+V / Cmd+V paste anywhere on the main stage to immediately replace illustration
+  useEffect(() => {
+    if (creatorOpen || settingsOpen || historyOpen) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            handleQuickWorkspaceFile(file, '剪贴板立绘');
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [creatorOpen, settingsOpen, historyOpen, handleQuickWorkspaceFile]);
+
+  const handleWorkspaceDragEnter = (e: React.DragEvent) => {
+    if (creatorOpen || historyOpen) return;
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsStageDragOver(true);
+  };
+
+  const handleWorkspaceDragOver = (e: React.DragEvent) => {
+    if (creatorOpen || historyOpen) return;
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+  };
+
+  const handleWorkspaceDragLeave = (e: React.DragEvent) => {
+    if (creatorOpen || historyOpen) return;
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsStageDragOver(false);
+    }
+  };
+
+  const handleWorkspaceDrop = async (e: React.DragEvent) => {
+    if (creatorOpen || historyOpen) return;
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsStageDragOver(false);
+    const f = e.dataTransfer.files?.[0];
+    if (f) {
+      await handleQuickWorkspaceFile(f);
+    }
+  };
+
   const stageToggleButtons = [
     { key: 'dragFollow' as const, label: '追踪', icon: MousePointer2 },
     { key: 'autoBlink' as const, label: '眨眼', icon: Eye },
@@ -616,12 +762,32 @@ export default function App() {
   ];
 
   return (
-    <div className="w-screen h-screen flex flex-col overflow-hidden bg-[#F4F1EA] text-[#1A1917]">
+    <div
+      className="relative w-screen h-screen flex flex-col overflow-hidden bg-[#F4F1EA] text-[#1A1917]"
+      onDragEnter={handleWorkspaceDragEnter}
+      onDragOver={handleWorkspaceDragOver}
+      onDragLeave={handleWorkspaceDragLeave}
+      onDrop={handleWorkspaceDrop}
+    >
+      {/* GLOBAL WORKSPACE DRAG-AND-DROP OVERLAY */}
+      {isStageDragOver && !creatorOpen && !historyOpen && (
+        <div className="pointer-events-none fixed inset-4 z-50 rounded-2xl border-2 border-dashed border-[#254EDB] bg-[#EEF2FD]/90 backdrop-blur-sm flex flex-col items-center justify-center gap-2.5 text-center shadow-2xl">
+          <div className="w-14 h-14 rounded-2xl bg-[#254EDB] text-white flex items-center justify-center shadow-md">
+            <ImagePlus className="w-7 h-7" />
+          </div>
+          <p className="text-base font-bold text-[#1A1917]">
+            松开即可更换立绘或导入资产包
+          </p>
+          <p className="text-xs text-[#4C4843]">
+            拖入 PNG / JPG / WebP 自动进入拆件工坊 · 拖入 .zip 资产包直接载入画板
+          </p>
+        </div>
+      )}
       {/* TOP FULL-WIDTH ATELIER COMMAND BAR */}
       <header className="h-[54px] shrink-0 bg-white border-b border-[#E4DFD5] px-4 flex items-center justify-between gap-3 z-30">
-        {/* Left: Brand Identity */}
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2.5">
+        {/* Left: Brand Identity & GitHub Open-Source Link */}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <div className="w-8 h-8 rounded-lg bg-[#254EDB] text-white flex items-center justify-center shadow-xs">
               <Sparkles className="w-4 h-4" />
             </div>
@@ -639,6 +805,25 @@ export default function App() {
               </p>
             </div>
           </div>
+
+          <div className="h-5 w-[1px] bg-[#E5E0D6] shrink-0 hidden sm:block" />
+
+          <a
+            href="https://github.com/haskaomni/koma-rig"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="前往 GitHub 查看 KomaRig 开源仓库"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#1A1917]/35 hover:bg-white hover:text-[#1A1917] px-2.5 py-1.5 text-[11.5px] font-medium text-[#4C4843] transition shrink-0"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              className="w-3.5 h-3.5 fill-current shrink-0"
+            >
+              <path d="M12 0.5C5.37 0.5 0 5.87 0 12.5c0 5.3 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.295 24 17.8 24 12.5 24 5.87 18.627 0.5 12 0.5z" />
+            </svg>
+            <span className="hidden sm:inline">GitHub</span>
+          </a>
         </div>
 
         {/* Center: Segmented Stage Controls & Backdrop Swatches */}
@@ -777,24 +962,33 @@ export default function App() {
             }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#254EDB] hover:bg-[#1D40BC] px-3 py-1.5 text-[12px] font-semibold text-white shadow-xs transition cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            新建 / 拆解
+            <ImagePlus className="w-3.5 h-3.5" />
+            更换立绘
           </button>
         </div>
       </header>
 
       {/* MAIN 3-COLUMN WORKSPACE: Left Parts Rail | Center Drafting Stage + Bottom Dock | Right Parameter Inspector */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* LEFT RAIL: Parts Layers Stack (Cubism/Figma style) */}
+        {/* LEFT RAIL: Active Character Card + Parts Layers Stack (Cubism/Figma style) */}
         <PartsLayerRail
           model={model}
+          historyRecords={historyRecords}
+          loadingRecordId={loadingRecordId}
           highlightedPartId={highlightedPartId}
           hasApiKey={hasApiKey}
           onTogglePartVisible={handleTogglePartVisible}
           onMovePartZ={handleMovePartZ}
           onHighlightPart={setHighlightedPartId}
           onRegeneratePart={handleRegeneratePart}
-          onOpenCreator={() => setCreatorOpen(true)}
+          onOpenCreator={() => {
+            setSelectedDraftForCreator(null);
+            setCreatorOpen(true);
+          }}
+          onSelectHistoryRecord={handleSelectHistoryRecord}
+          onSelectPreset={handleSelectPreset}
+          onOpenHistory={() => setHistoryOpen(true)}
+          onQuickImport={() => importInputRef.current?.click()}
         />
 
         {/* CENTER STAGE + BOTTOM FLOATING KINETIC DOCK */}
@@ -825,7 +1019,9 @@ export default function App() {
               <span className="opacity-40">·</span>
               <span>点击: 跳跃回弹</span>
               <span className="opacity-40">·</span>
-              <span>右键平移 / 滚轮缩放</span>
+              <span>滚轮缩放</span>
+              <span className="opacity-40">·</span>
+              <span>拖入/粘贴图片换立绘</span>
             </div>
           </div>
 
@@ -930,6 +1126,7 @@ export default function App() {
       <CreatorModal
         open={creatorOpen}
         hasApiKey={hasApiKey}
+        disableEsc={settingsOpen}
         uploadDrafts={uploadDrafts}
         initialDraft={selectedDraftForCreator}
         onClose={() => {

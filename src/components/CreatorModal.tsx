@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { AvatarLandmarks, AvatarModel, RectNorm, RigPart, UploadDraftRecord } from '../types/rig';
 import { CHARACTER_PROMPT_PRESETS } from '../engine/presets';
+import { BUILTIN_PRESET_MODELS } from '../engine/defaultPreset';
 import {
   decomposeCharacterStreamApi,
   detectLandmarksApi,
@@ -42,6 +43,7 @@ import {
 interface CreatorModalProps {
   open: boolean;
   hasApiKey: boolean;
+  disableEsc?: boolean;
   uploadDrafts?: UploadDraftRecord[];
   initialDraft?: UploadDraftRecord | null;
   onClose: () => void;
@@ -58,6 +60,7 @@ type EngineMode = 'native-layered' | 'full-parts' | 'local-smart';
 export const CreatorModal: React.FC<CreatorModalProps> = ({
   open,
   hasApiKey,
+  disableEsc = false,
   uploadDrafts = [],
   initialDraft = null,
   onClose,
@@ -210,6 +213,20 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
   }, [open, handleFile]);
+
+  // Support ESC key to close modal (yields when a higher modal like ApiSettingsModal is open)
+  useEffect(() => {
+    if (!open || disableEsc) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        abortRef.current?.abort();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, disableEsc, onClose]);
 
   if (!open) return null;
 
@@ -568,8 +585,16 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A1917]/45 backdrop-blur-sm p-4">
-      <div className="relative w-full max-w-5xl max-h-[90vh] rounded-2xl border border-[#DFD9CE] bg-[#FAF8F4] shadow-2xl flex flex-col overflow-hidden text-[#1A1917]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A1917]/45 backdrop-blur-sm p-4"
+      onClick={() => {
+        if (!isDecomposing && !isGenerating) handleCloseModal();
+      }}
+    >
+      <div
+        className="relative w-full max-w-5xl max-h-[90vh] rounded-2xl border border-[#DFD9CE] bg-[#FAF8F4] shadow-2xl flex flex-col overflow-hidden text-[#1A1917]"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#E5E0D6] bg-white">
           <div className="flex items-center gap-3">
@@ -679,20 +704,26 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                     </kbd>
                     <span>粘贴</span>
                   </p>
-                  <div className="mt-4 flex items-center justify-center">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSourceImageUrl('/presets/gothic/full.png');
-                        setSourceDims({ w: 864, h: 1152 });
-                        setRemoveBgFirst(false);
-                        setCharacterName('哥特双马尾少女');
-                      }}
-                      className="rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] hover:border-[#254EDB]/50 hover:text-[#254EDB] px-3 py-1 text-[11px] font-medium text-[#4C4843] transition cursor-pointer"
-                    >
-                      载入示例立绘测试
-                    </button>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {BUILTIN_PRESET_MODELS.map((preset) => {
+                      const shortName = preset.name.replace(/\s*\([^)]*\)\s*$/, '');
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSourceImageUrl(preset.sourceImageUrl);
+                            setSourceDims({ w: preset.width, h: preset.height });
+                            setRemoveBgFirst(false);
+                            setCharacterName(shortName);
+                          }}
+                          className="rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] hover:border-[#254EDB]/50 hover:text-[#254EDB] px-3 py-1 text-[11px] font-medium text-[#4C4843] transition cursor-pointer"
+                        >
+                          载入示例：{shortName}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               ) : (

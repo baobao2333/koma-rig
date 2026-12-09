@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   History,
@@ -16,7 +16,7 @@ import {
   FolderArchive,
 } from 'lucide-react';
 import type { AvatarModel, HistoryRecordMeta, UploadDraftRecord } from '../types/rig';
-import { DEFAULT_PRESET_MODEL } from '../engine/defaultPreset';
+import { BUILTIN_PRESET_MODELS } from '../engine/defaultPreset';
 import { formatBytes } from '../services/historyStorage';
 
 interface HistoryDrawerProps {
@@ -31,7 +31,7 @@ interface HistoryDrawerProps {
   exportingRecordId: string | null;
   onClose: () => void;
   onSelectRecord: (id: string) => void;
-  onSelectPreset: () => void;
+  onSelectPreset: (presetId: string) => void;
   onRenameRecord: (id: string, nextName: string) => Promise<void>;
   onDeleteRecord: (id: string) => Promise<void>;
   onClearAll: () => Promise<void>;
@@ -107,6 +107,22 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
     );
   }, [records, query]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (editingId) {
+          setEditingId(null);
+          return;
+        }
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, editingId, onClose]);
+
   if (!open) return null;
 
   const startRename = (rec: HistoryRecordMeta, e: React.MouseEvent) => {
@@ -131,8 +147,6 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
       await onImportFile(f);
     }
   };
-
-  const isPresetActive = activeModel.id === DEFAULT_PRESET_MODEL.id;
 
   return (
     <div
@@ -550,47 +564,55 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
             </div>
           )}
 
-          {/* SECTION 3: Built-in Demo Preset */}
+          {/* SECTION 3: Built-in Demo Presets */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="text-[11px] font-semibold tracking-wider text-[#66615B]">
-                内置演示模型
+                内置演示模型 ({BUILTIN_PRESET_MODELS.length})
               </span>
             </div>
-            <div
-              onClick={onSelectPreset}
-              className={`rounded-xl border p-2.5 flex items-center gap-3 transition cursor-pointer ${
-                isPresetActive
-                  ? 'border-[#254EDB] bg-[#EEF2FD]/75 shadow-xs'
-                  : 'border-[#E5E0D6] bg-white hover:border-[#C9C2B6]'
-              }`}
-            >
-              <div className="w-12 h-14 rounded-lg checker-thumb-light border border-[#DFD9CE] overflow-hidden shrink-0 flex items-center justify-center">
-                <img
-                  src={DEFAULT_PRESET_MODEL.sourceImageUrl}
-                  alt={DEFAULT_PRESET_MODEL.name}
-                  className="w-full h-full object-contain"
-                />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[12.5px] font-semibold text-[#1A1917] truncate">
-                    {DEFAULT_PRESET_MODEL.name}
-                  </span>
-                  {isPresetActive && (
-                    <span className="shrink-0 rounded bg-[#254EDB] px-1.5 py-0.5 text-[9.5px] font-semibold text-white leading-none">
-                      当前
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 mt-1 text-[10.5px] text-[#7A746C]">
-                  <span className="inline-flex items-center gap-0.5 rounded bg-[#254EDB]/10 px-1.5 py-0.2 text-[9.5px] font-medium text-[#254EDB]">
-                    <Sparkles className="w-2.5 h-2.5" />
-                    内置示例
-                  </span>
-                  <span className="font-mono-num">{DEFAULT_PRESET_MODEL.parts.length} 部件</span>
-                </div>
-              </div>
+            <div className="space-y-2">
+              {BUILTIN_PRESET_MODELS.map((preset) => {
+                const isPresetActive = activeModel.id === preset.id;
+                return (
+                  <div
+                    key={preset.id}
+                    onClick={() => onSelectPreset(preset.id)}
+                    className={`rounded-xl border p-2.5 flex items-center gap-3 transition cursor-pointer ${
+                      isPresetActive
+                        ? 'border-[#254EDB] bg-[#EEF2FD]/75 shadow-xs'
+                        : 'border-[#E5E0D6] bg-white hover:border-[#C9C2B6]'
+                    }`}
+                  >
+                    <div className="w-12 h-14 rounded-lg checker-thumb-light border border-[#DFD9CE] overflow-hidden shrink-0 flex items-center justify-center">
+                      <img
+                        src={preset.sourceImageUrl}
+                        alt={preset.name}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[12.5px] font-semibold text-[#1A1917] truncate">
+                          {preset.name}
+                        </span>
+                        {isPresetActive && (
+                          <span className="shrink-0 rounded bg-[#254EDB] px-1.5 py-0.5 text-[9.5px] font-semibold text-white leading-none">
+                            当前
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-1 text-[10.5px] text-[#7A746C]">
+                        <span className="inline-flex items-center gap-0.5 rounded bg-[#254EDB]/10 px-1.5 py-0.2 text-[9.5px] font-medium text-[#254EDB]">
+                          <Sparkles className="w-2.5 h-2.5" />
+                          内置示例
+                        </span>
+                        <span className="font-mono-num">{preset.parts.length} 部件</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

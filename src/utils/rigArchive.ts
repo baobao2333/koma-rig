@@ -7,7 +7,7 @@ import type {
   RectNorm,
   RigPart,
 } from '../types/rig';
-import { DEFAULT_PRESET_MODEL } from '../engine/defaultPreset';
+import { DEFAULT_PRESET_MODEL, isBuiltinPresetId } from '../engine/defaultPreset';
 
 const VALID_ROLES = new Set<PartRole>([
   'back_hair',
@@ -363,7 +363,7 @@ async function parseSingleModelFromZip(
 
   const rawId = typeof rigJson?.id === 'string' && rigJson.id.trim() ? rigJson.id.trim() : '';
   const uniqueId =
-    rawId && rawId !== DEFAULT_PRESET_MODEL.id
+    rawId && !isBuiltinPresetId(rawId)
       ? rawId
       : `imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
