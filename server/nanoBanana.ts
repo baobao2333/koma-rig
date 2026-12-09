@@ -1005,7 +1005,10 @@ interface PartSpec {
 }
 
 const ALIGNMENT_GUARD =
-  'CRITICAL PIXEL REGISTRATION RULE: Output on the EXACT same full canvas dimensions and pixel coordinates as the input illustration. DO NOT crop, DO NOT recenter, DO NOT zoom, DO NOT shift or alter lineart/colors. Every kept pixel must align 1:1 with the input image.';
+  'CRITICAL PIXEL REGISTRATION RULE: Output on the EXACT same full canvas dimensions, framing, and scale as the input illustration. Every originally visible pixel of this part must align 1:1 with the input image (DO NOT crop, DO NOT recenter, DO NOT zoom, DO NOT shift).';
+
+const AMODAL_SOLID_RULE =
+  'CRITICAL NO-HOLLOW / AMODAL COMPLETION RULE: This layer must be a physically COMPLETE, 100% SOLID standalone Live2D texture asset — NEVER leave hollow cutouts, cookie-cutter voids, silhouette-shaped transparent holes (such as a head/neck/body-shaped hole in back hair or hair-shaped notches in clothing/eyebrows), or missing interior chunks where foreground parts overlapped. Solidly paint and reconstruct every previously occluded interior region of this part with consistent anime colors, soft inner shadows, and lineart so rotating or animating the part in Live2D never exposes empty gaps.';
 
 function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
   return [
@@ -1020,7 +1023,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 14,
       meshRows: 18,
       getPivot: (l) => ({ x: l.headCenter.x, y: l.bangsRoot.y }),
-      prompt: `Extract ONLY the back hair (hair behind the head, neck, and shoulders) for Live2D layering. Remove the face, body, outfit, front bangs, and side twin-tails. Cleanly inpaint the hair area behind the neck/head where it was occluded. ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, 100% SOLID back hair layer (the full curtain of hair hanging behind the head, neck, and torso) as a standalone Live2D asset. CRITICAL SOLID FILL — ZERO HOLLOW HOLE: Do NOT leave a transparent head-shaped, neck-shaped, shoulder-shaped, or body-shaped hole/cutout in the middle! Completely fill the ENTIRE center interior behind where the head, neck, shoulders, and torso stood with continuous, solid, flowing hair strands and deeper inner-hair shadow matching the character's exact hair palette and anime cel-shading. Remove the face, body, outfit, front bangs, and side twin-tails, leaving ONLY one unbroken solid back-hair sheet. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     },
     ...(hasTwinTails
       ? [
@@ -1035,7 +1038,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
             meshCols: 12,
             meshRows: 20,
             getPivot: (l: AvatarLandmarks) => l.hairRootL,
-            prompt: `Extract ONLY the LEFT-SIDE twin-tail / long side hair bundle and its left hair ribbon (on the left side of the image) for Live2D physics rigging. Remove everything else (body, face, front bangs, right hair). ${ALIGNMENT_GUARD}`,
+            prompt: `Paint the COMPLETE, SOLID LEFT-SIDE twin-tail / long side hair bundle and its left hair tie/ribbon (on the left side of the image) as a standalone Live2D physics layer. Solidly reconstruct any occluded hair strands behind shoulders, arms, collar, or accessories so the entire hair bundle is continuous and unbroken from root to tip with ZERO cutout notches. Remove everything else (body, face, front bangs, back hair, right hair). ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
           },
           {
             role: 'twin_tail_r' as PartRole,
@@ -1048,7 +1051,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
             meshCols: 12,
             meshRows: 20,
             getPivot: (l: AvatarLandmarks) => l.hairRootR,
-            prompt: `Extract ONLY the RIGHT-SIDE twin-tail / long side hair bundle and its right hair ribbon (on the right side of the image) for Live2D physics rigging. Remove everything else (body, face, front bangs, left hair). ${ALIGNMENT_GUARD}`,
+            prompt: `Paint the COMPLETE, SOLID RIGHT-SIDE twin-tail / long side hair bundle and its right hair tie/ribbon (on the right side of the image) as a standalone Live2D physics layer. Solidly reconstruct any occluded hair strands behind shoulders, arms, collar, or accessories so the entire hair bundle is continuous and unbroken from root to tip with ZERO cutout notches. Remove everything else (body, face, front bangs, back hair, left hair). ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
           },
         ]
       : []),
@@ -1063,7 +1066,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 16,
       meshRows: 16,
       getPivot: (l) => l.headPivot,
-      prompt: `Extract ONLY the neck, choker/collar, shoulders, outfit, arms, and body for Live2D rigging. Remove the head, face, and all hair strands. LIVE2D NECK-PLUG REQUIREMENT: Extend the neck cylinder cleanly upward by ~25% into the hidden jaw area with a smooth rounded skin top (shaded like a Live2D neck joint) and cleanly inpaint shoulder/collar fabric underneath where hair overlapped, so the head can tilt and nod ±30° without ever revealing a neck gap. ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, 100% SOLID neck, collar/choker, shoulders, outfit, arms, and body as a standalone Live2D rigging layer. Remove the head, face, and ALL hair strands. CRITICAL SOLID FILL — ZERO HAIR CUTOUTS: Completely reconstruct and paint solid skin, shoulders, collar, chest, sleeves, and clothing fabric underneath every area where hair locks, twin-tails, or back hair overlapped (ZERO transparent cutouts or hair-shaped holes). LIVE2D NECK-PLUG REQUIREMENT: Extend the neck cylinder cleanly upward by ~25% into the hidden jaw area with a smooth rounded skin top (shaded like a Live2D neck joint) so the head can tilt and nod ±30° without ever revealing a neck gap. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'head_base',
@@ -1076,7 +1079,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 16,
       meshRows: 16,
       getPivot: (l) => l.headPivot,
-      prompt: `Extract ONLY the clean head and face skin silhouette (jawline, chin, forehead, ears, subtle nose dot and cheek blush) for Live2D facial rigging. LIVE2D JAWLINE REQUIREMENT: Cut cleanly along the bottom chin/jawline and COMPLETELY REMOVE the neck below the chin (the neck belongs strictly to the separate body layer, avoiding double-neck shearing when rotating). Also remove front bangs, eyes, eyebrows, mouth, body, and back hair, smoothly inpainting clean matching skin tone across the forehead, eye sockets, and mouth area. ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, 100% SOLID bald oval head and face skin base (full upper forehead/crown silhouette, temples, cheeks, ears, jawline, chin, subtle nose dot and cheek blush) as a standalone Live2D base head layer. CRITICAL SOLID FILL — ZERO CUTOUTS: Remove front bangs, side hair, eyes, eyebrows, mouth, body, and back hair — and solidly fill the ENTIRE forehead, eye sockets, and mouth area with smooth, seamless matching skin tone (ZERO transparent holes or bangs-shaped cutouts anywhere inside the oval head!). LIVE2D JAWLINE REQUIREMENT: Cut cleanly along the bottom chin/jawline and COMPLETELY REMOVE the neck below the chin (the neck belongs strictly to the separate body layer). ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'eye_l',
@@ -1089,7 +1092,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 10,
       meshRows: 10,
       getPivot: (l) => ({ x: l.leftEye.x, y: l.leftEye.y }),
-      prompt: `Extract ONLY the single eye on the LEFT side of the image (upper/lower eyelashes, sclera, colored iris, highlights) for Live2D eye rigging. Remove all skin, face, hair, eyebrows, and the other eye completely. ${ALIGNMENT_GUARD}`,
+      prompt: `Paint ONLY the COMPLETE, UNBROKEN single eye on the LEFT side of the image (full upper/lower eyelashes, complete white sclera, colored iris, highlights) for Live2D eye rigging. If front bangs or hair strands crossed over any part of the eyelash or sclera, solidly complete the occluded portion so the eye is 100% whole with ZERO notches or gaps. Remove all skin, face, hair, eyebrows, and the other eye completely. ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'eye_r',
@@ -1102,7 +1105,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 10,
       meshRows: 10,
       getPivot: (l) => ({ x: l.rightEye.x, y: l.rightEye.y }),
-      prompt: `Extract ONLY the single eye on the RIGHT side of the image (upper/lower eyelashes, sclera, colored iris, highlights) for Live2D eye rigging. Remove all skin, face, hair, eyebrows, and the other eye completely. ${ALIGNMENT_GUARD}`,
+      prompt: `Paint ONLY the COMPLETE, UNBROKEN single eye on the RIGHT side of the image (full upper/lower eyelashes, complete white sclera, colored iris, highlights) for Live2D eye rigging. If front bangs or hair strands crossed over any part of the eyelash or sclera, solidly complete the occluded portion so the eye is 100% whole with ZERO notches or gaps. Remove all skin, face, hair, eyebrows, and the other eye completely. ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'eye_closed',
@@ -1115,7 +1118,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 10,
       meshRows: 8,
       getPivot: (l) => ({ x: l.headCenter.x, y: (l.leftEye.y + l.rightEye.y) / 2 }),
-      prompt: `Generate ONLY the matching closed-eye anime eyelashes (both left and right eyes gently closed in crisp curved eyelash lines matching the character's exact art style) positioned at the EXACT same eye coordinates as the input image. Everything else on the canvas must be completely transparent. ${ALIGNMENT_GUARD}`,
+      prompt: `Generate ONLY the matching closed-eye anime eyelashes (both left and right eyes gently closed in crisp, continuous curved eyelash lines matching the character's exact art style) positioned at the EXACT same eye coordinates as the input image. Do not notch or break the lashes where bangs overlap. Everything else on the canvas must be completely transparent. ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'eyebrows',
@@ -1128,7 +1131,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 12,
       meshRows: 6,
       getPivot: (l) => ({ x: l.headCenter.x, y: (l.leftBrow.y + l.rightBrow.y) / 2 }),
-      prompt: `Extract ONLY the two eyebrows (matching the character's exact brow style and color, cleanly completing any part covered by bangs). Remove all skin, eyes, hair, and body. ${ALIGNMENT_GUARD}`,
+      prompt: `Paint ONLY the two COMPLETE, UNBROKEN eyebrows (matching the character's exact brow style and color). Solidly complete any section hidden behind front bangs so each eyebrow is a smooth, continuous stroke with ZERO gaps or cutouts. Remove all skin, eyes, hair, and body. ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'mouth',
@@ -1141,7 +1144,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 8,
       meshRows: 8,
       getPivot: (l) => ({ x: l.mouth.x, y: l.mouth.y }),
-      prompt: `Extract ONLY the character's neutral mouth line from the input illustration. Everything else must be completely transparent. ${ALIGNMENT_GUARD}`,
+      prompt: `Extract ONLY the character's complete, clean neutral mouth line from the input illustration. Everything else must be completely transparent. ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'mouth_open',
@@ -1154,7 +1157,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 8,
       meshRows: 8,
       getPivot: (l) => ({ x: l.mouth.x, y: l.mouth.y }),
-      prompt: `Generate ONLY a cute open anime speaking mouth (soft pink inner mouth with upper teeth hint matching the character's exact lineart and style) at the EXACT same mouth position as the input image. Everything else must be completely transparent. ${ALIGNMENT_GUARD}`,
+      prompt: `Generate ONLY a complete, solid cute open anime speaking mouth (soft pink inner mouth cavity with upper teeth hint matching the character's exact lineart and style) at the EXACT same mouth position as the input image. Everything else must be completely transparent. ${ALIGNMENT_GUARD}`,
     },
     {
       role: 'front_hair',
@@ -1167,7 +1170,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 16,
       meshRows: 16,
       getPivot: (l) => l.bangsRoot,
-      prompt: `Extract ONLY the front hair bangs, crown top hair, and face-framing side cheek locks (鬓角) for Live2D front hair physics. Remove the face, eyes, mouth, body, outfit, back hair, and rear twin-tails cleanly. ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, SOLID front hair bangs, crown top hair parting, and face-framing side cheek locks (鬓角) as a standalone Live2D front-hair layer. Keep all hair strands solid and continuous (reconstruct any tiny section hidden behind hairpins/accessories if separated, leaving no accidental holes). Remove the face, eyes, mouth, body, outfit, back hair, and rear twin-tails cleanly. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     },
   ];
 }
@@ -1259,11 +1262,12 @@ export async function decomposeCharacterPipeline(
         imageSize,
         background: 'auto',
         prompt: [
-          'Decompose this anime character illustration into 4 pixel-registered full-canvas transparent RGBA layers for Live2D rigging, in this exact order:',
-          'Layer 1: Back hair & side tails (inpainted behind head/shoulders).',
-          'Layer 2: Body, neck & outfit (head and hair removed, neck/collar cleanly inpainted).',
-          'Layer 3: Clean face & head base (front bangs removed, clean forehead/face skin).',
-          'Layer 4: Front bangs & face-framing hair locks only.',
+          'Decompose this anime character illustration into 4 pixel-registered, 100% SOLID (non-hollow, amodally completed) full-canvas transparent RGBA layers for Live2D rigging, in this exact order:',
+          'Layer 1 (Back Hair): COMPLETE SOLID curtain of ALL back hair & side twin-tails — fill the ENTIRE center behind the head, neck, shoulders, and torso with solid continuous hair strands & inner shadow (ZERO hollow head/body-shaped cutout hole!).',
+          'Layer 2 (Body & Outfit): COMPLETE SOLID torso, shoulders, collar, outfit, and arms with head and ALL hair removed — solidly reconstruct skin/fabric behind removed hair (ZERO hair-shaped cutouts) and extend a smooth rounded neck plug upward behind the jaw.',
+          'Layer 3 (Face & Head Base): COMPLETE SOLID oval head keeping the character’s open eyes, eyebrows, nose, cheeks, and neutral mouth intact, while removing ONLY front bangs, hair, and neck below the chin — solidly paint seamless skin across the entire forehead behind removed bangs (ZERO holes or bangs-shaped cutouts).',
+          'Layer 4 (Front Hair): COMPLETE SOLID front bangs, scalp top hair, and cheek-framing side locks only (ZERO body/face/back hair).',
+          AMODAL_SOLID_RULE,
           ALIGNMENT_GUARD,
         ].join('\n'),
       });
@@ -1303,17 +1307,33 @@ export async function decomposeCharacterPipeline(
       console.warn('[NanoBanana3] Multi-layer single-call fallback to targeted extraction:', err);
     }
 
-    const missingCore = allSpecs.filter(
-      (s) => coreRoles.includes(s.role) && !parts.some((p) => p.role === s.role)
-    );
-    if (missingCore.length > 0) {
+    // In 6-layer native-layered mode, back_hair keeps twin-tails and head_base keeps open eyes/brows/mouth
+    const nativeCoreSpecs: PartSpec[] = allSpecs
+      .filter((s) => coreRoles.includes(s.role) && !parts.some((p) => p.role === s.role))
+      .map((s) => {
+        if (s.role === 'back_hair') {
+          return {
+            ...s,
+            prompt: `Paint the COMPLETE, 100% SOLID back hair layer (including ALL rear hair and side twin-tails hanging behind the head, neck, and torso) as a standalone Live2D asset. CRITICAL SOLID FILL — ZERO HOLLOW HOLE: Do NOT leave a transparent head-shaped, neck-shaped, shoulder-shaped, or body-shaped cutout/void in the center! Completely fill the ENTIRE middle region behind where the head, neck, shoulders, and torso stood with continuous, solid, flowing hair strands and deeper inner-hair shadow matching the character's exact hair color and anime cel-shading. Remove the face, eyes, mouth, body, outfit, and front bangs, leaving ONLY one unbroken solid hair sheet. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
+          };
+        }
+        if (s.role === 'head_base') {
+          return {
+            ...s,
+            prompt: `Paint the COMPLETE, 100% SOLID oval head and face (KEEPING the character's open eyes, eyebrows, nose, cheek blush, ears, and neutral closed mouth intact) as a standalone Live2D head layer. CRITICAL SOLID FILL — ZERO BANGS CUTOUT: Remove ONLY the front bangs, hair, back hair, and body — and solidly paint smooth, seamless matching skin tone across the ENTIRE forehead and crown behind where the bangs overlapped (ZERO hollow cutouts or bangs-shaped gaps!). LIVE2D JAWLINE: Cut cleanly along the bottom chin/jawline and COMPLETELY REMOVE the neck below the chin. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
+          };
+        }
+        return s;
+      });
+
+    if (nativeCoreSpecs.length > 0) {
       onProgress({
         step: 4,
         totalSteps: 6,
         stage: 'core_extract',
-        message: `正在逐层精准提取 ${missingCore.map((s) => s.name).join('、')} 图层...`,
+        message: `正在逐层精准提取 ${nativeCoreSpecs.map((s) => s.name).join('、')} 图层...`,
       });
-      const extracted = await runInBatches(missingCore, 2, async (spec) => {
+      const extracted = await runInBatches(nativeCoreSpecs, 2, async (spec) => {
         const part = await extractSinglePartWithNanoBanana3(cfg, sourceImage, spec, landmarks, imageSize);
         onProgress({
           step: 4,
@@ -1412,7 +1432,7 @@ export async function regenerateSinglePartByRole(
       meshCols: 12,
       meshRows: 12,
       getPivot: (l: AvatarLandmarks) => l.headCenter,
-      prompt: `Extract ONLY the ${role} part of this anime character on a transparent background. ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, 100% SOLID ${role} part of this anime character as a standalone Live2D texture on a transparent RGBA background. Solidly reconstruct any regions occluded by overlapping parts so there are ZERO hollow cutouts or silhouette holes. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     } as PartSpec);
 
   return extractSinglePartWithNanoBanana3(cfg, sourceImage, spec, landmarks, imageSize, customInstruction);
