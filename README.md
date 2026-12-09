@@ -5,12 +5,15 @@
 **AI 2D 插画自动拆件与实时绑骨工作台**  
 *AI-Powered 2D Character Layer Decomposition, Real-Time Rigging & Physics Workbench*
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Cloudflare_Workers-F38020?logo=cloudflare&logoColor=white)](https://koma-rig.assyer.workers.dev)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Gemini](https://img.shields.io/badge/Model-Gemini_Nano_Banana_3-4285F4?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](./LICENSE)
+
+**在线体验（Live Demo）**：[https://koma-rig.assyer.workers.dev](https://koma-rig.assyer.workers.dev)
 
 <br />
 
@@ -127,7 +130,7 @@ npm run dev
 
 启动后访问前端开发地址（默认 `http://localhost:5173`），后端 API 服务运行在 `http://localhost:3001`。
 
-### 4. 构建与生产运行
+### 4. 构建与生产运行（Node.js）
 
 ```bash
 npm run build
@@ -135,6 +138,26 @@ npm start
 ```
 
 生产模式下，Express 会直接托管 `dist/` 静态资源并挂载 `/api/*` 接口（可通过 `--port 9000` 或环境变量 `PORT` 指定端口）。
+
+### 5. 一键部署到 Cloudflare Workers
+
+本项目已内置 **Cloudflare Workers + Static Assets** 适配层（[`worker/index.ts`](./worker/index.ts) + [`wrangler.jsonc`](./wrangler.jsonc)）：
+* 静态资源与预设模型由 Cloudflare 边缘 CDN 直接托管，零冷启动、不消耗 Worker 调用额度；
+* `/api/*` 接口（含 `/api/decompose` 的 SSE 流式推送）运行于 Workers，并复用 `server/nanoBanana.ts` 核心逻辑；
+* 默认采用 **BYOK（自带密钥）模式**，用户可在网页右上角「API 设置」填写自己的 Key，无需在服务端暴露共享密钥。
+
+```bash
+# 登录 Cloudflare（或设置 CLOUDFLARE_API_TOKEN 与 CLOUDFLARE_ACCOUNT_ID）
+npx wrangler login
+
+# 构建前端并部署到 Cloudflare Workers
+npm run deploy:cf
+
+# （可选）如需配置服务端默认密钥：
+npx wrangler secret put RELAY_API_KEY
+# 或
+npx wrangler secret put GEMINI_API_KEY
+```
 
 ---
 
@@ -165,8 +188,11 @@ koma-rig/
 ├── docs/screenshots/          # README 展示截图
 ├── public/presets/sakura/     # 内置 13 层预拆件演示角色素材
 ├── server/
-│   ├── index.ts               # Express API 服务（含 SSE 流式拆件推送与静态托管）
+│   ├── index.ts               # Node.js Express API 服务（本地开发与自托管）
 │   └── nanoBanana.ts          # Gemini 官方 SDK 与 OpenAI/OpenRouter 兼容中转适配层
+├── worker/
+│   └── index.ts               # Cloudflare Workers 边缘 API 入口（含 SSE 流式拆件）
+├── wrangler.jsonc             # Cloudflare Workers + Static Assets 部署配置
 ├── src/
 │   ├── components/
 │   │   ├── Live2DStage.tsx    # 交互式 Canvas 绑骨舞台与锚点拖拽校准

@@ -11,13 +11,15 @@
     "start": "tsx server/index.ts",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "deploy:cf": "vite build && wrangler deploy",
+    "dev:cf": "vite build && wrangler dev",
     "typecheck": "tsc --noEmit"
   },
   "repository": {
     "type": "git",
     "url": "https://github.com/haskaomni/koma-rig.git"
   },
-  "homepage": "https://github.com/haskaomni/koma-rig#readme",
+  "homepage": "https://koma-rig.assyer.workers.dev",
   "keywords": [
     "koma-rig",
     "2d-rigging",
@@ -51,6 +53,7 @@
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.4.2"
+    "vite": "^8.4.2",
+    "wrangler": "^4.172.1"
   }
 }
