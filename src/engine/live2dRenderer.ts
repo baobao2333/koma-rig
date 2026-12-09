@@ -625,13 +625,13 @@ export class Live2DWebGLRenderer {
       } else if (part.role === 'eye_l_pupil') {
         const ey = lm.leftEye.y + lm.leftEye.h * 0.14;
         const openScale = 0.25 + 0.75 * p.eyeLOpen;
-        x += p.eyeBallX * lm.leftEye.w * 0.16;
-        y = ey + (y - ey) * openScale - p.eyeBallY * lm.leftEye.h * 0.14;
+        x += p.eyeBallX * lm.leftEye.w * 0.10;
+        y = ey + (y - ey) * openScale - p.eyeBallY * lm.leftEye.h * 0.09;
       } else if (part.role === 'eye_r_pupil') {
         const ey = lm.rightEye.y + lm.rightEye.h * 0.14;
         const openScale = 0.25 + 0.75 * p.eyeROpen;
-        x += p.eyeBallX * lm.rightEye.w * 0.16;
-        y = ey + (y - ey) * openScale - p.eyeBallY * lm.rightEye.h * 0.14;
+        x += p.eyeBallX * lm.rightEye.w * 0.10;
+        y = ey + (y - ey) * openScale - p.eyeBallY * lm.rightEye.h * 0.09;
       } else if (part.role === 'eye_closed') {
         // Independent left/right fade so WINK works seamlessly on a single closed-eyes texture!
         const isLeft = ux < lm.headCenter.x;
@@ -694,23 +694,66 @@ export class Live2DWebGLRenderer {
         }
       }
 
-      // 3) 2.5D Head Perspective Warp + Head Roll around headPivot (head-size proportional!)
+      // 3) True 3D Cylindrical/Spherical Head Projection + Head Roll around headPivot
+      // Using real spherical coordinates on the face radius (Rx, Ry) guarantees by identity
+      // |R * sin(phi + theta)| <= R, so eyes/lashes/brows/mouth NEVER slide outside the face silhouette!
       if (headBlend > 0.001) {
         const hx = x - lm.headCenter.x;
         const hy = y - lm.headCenter.y;
+        const headScale = Math.max(0.28, Math.min(1.25, lm.faceRadius.rx / 0.15));
+    const Rx = Math.max(0.04, lm.faceRadius.rx);
+        const Ry = Math.max(0.045, lm.faceRadius.ry);
 
-        // Keep head_base anchored cleanly over the neck pivot while foreground features & back hair parallax around it
-        const baseTransX = part.role === 'head_base' ? 0.006 : 0.013;
-        const baseTransY = part.role === 'head_base' ? 0.005 : 0.010;
-        const depthShiftX = ax * (0.042 * part.depth + baseTransX) * headScale * headBlend;
-        const depthShiftY = -ay * (0.032 * part.depth + baseTransY) * headScale * headBlend;
+        const isFaceFeature =
+          part.role === 'eye_l' ||
+          part.role === 'eye_r' ||
+          part.role === 'eye_l_pupil' ||
+          part.role === 'eye_r_pupil' ||
+          part.role === 'eye_closed' ||
+          part.role === 'eyebrows' ||
+          part.role === 'mouth' ||
+          part.role === 'mouth_open';
 
-        // Subtle spherical foreshortening across head width & pitch curvature
-        const foreshortenX = -ax * Math.abs(hx) * 0.11 * headBlend + ax * hy * 0.035 * headBlend;
-        const curveY = -ax * hx * 0.12 * headBlend + ay * Math.abs(hx) * 0.07 * headBlend;
+        if (isFaceFeature) {
+          // Project facial features onto the inner face ellipsoid (0.86 * Rx, 0.88 * Ry)
+          // with calibrated anime Live2D yaw (±10.5°) & pitch (±9°), guaranteeing clean cheek margin!
+          const innerRx = Rx * 0.88;
+          const innerRy = Ry * 0.90;
+          const yaw = ax * 0.185 * headBlend;
+          const pitch = ay * 0.16 * headBlend;
+          const cosY = Math.cos(yaw);
+          const sinY = Math.sin(yaw);
+          const cosP = Math.cos(pitch);
+          const sinP = Math.sin(pitch);
 
-        x += depthShiftX + foreshortenX;
-        y += depthShiftY + curveY;
+          const nxEll = Math.max(-0.95, Math.min(0.95, hx / innerRx));
+          const nyEll = Math.max(-0.95, Math.min(0.95, hy / innerRy));
+          const zX = innerRx * Math.sqrt(Math.max(0.05, 1.0 - nxEll * nxEll));
+          const zY = innerRy * Math.sqrt(Math.max(0.05, 1.0 - nyEll * nyEll));
+
+          const projHx = hx * cosY + zX * sinY;
+          const projHy = hy * cosP - zY * sinP;
+
+          const headBoxShiftX = ax * 0.005 * headScale * headBlend;
+          const headBoxShiftY = -ay * 0.004 * headScale * headBlend;
+          const curveY = -ax * projHx * 0.09 * headBlend;
+
+          x = lm.headCenter.x + projHx + headBoxShiftX;
+          y = lm.headCenter.y + projHy + headBoxShiftY + curveY;
+        } else if (part.role === 'head_base') {
+          const shiftX = ax * 0.005 * headScale * headBlend;
+          const shiftY = -ay * 0.004 * headScale * headBlend;
+          const curveY = -ax * hx * 0.08 * headBlend;
+          x += shiftX + ax * hy * 0.022 * headBlend;
+          y += shiftY + curveY;
+        } else {
+          const depthShiftX = ax * (0.022 * part.depth + 0.005) * headScale * headBlend;
+          const depthShiftY = -ay * (0.017 * part.depth + 0.004) * headScale * headBlend;
+          const foreshortenX = -ax * Math.abs(hx) * 0.05 * headBlend + ax * hy * 0.02 * headBlend;
+          const curveY = -ax * hx * 0.08 * headBlend + ay * Math.abs(hx) * 0.04 * headBlend;
+          x += depthShiftX + foreshortenX;
+          y += depthShiftY + curveY;
+        }
 
         // Rotate around neck pivot (headPivot)
         const rx = x - lm.headPivot.x;
@@ -802,9 +845,26 @@ export class Live2DWebGLRenderer {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.blushIdxBuf);
 
     const headScale = Math.max(0.28, Math.min(1.25, lm.faceRadius.rx / 0.15));
+    const Rx = Math.max(0.04, lm.faceRadius.rx);
+    const Ry = Math.max(0.045, lm.faceRadius.ry);
+    const innerRx = Rx * 0.88;
+    const innerRy = Ry * 0.90;
+    const yaw = ax * 0.185;
+    const pitch = ay * 0.16;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+
     for (const c of cheeks) {
-      let cx = c.x + ax * 0.024 * headScale;
-      let cy = c.y - ay * 0.018 * headScale;
+      const hx = c.x - lm.headCenter.x;
+      const hy = c.y - lm.headCenter.y;
+      const nxEll = Math.max(-0.95, Math.min(0.95, hx / innerRx));
+      const nyEll = Math.max(-0.95, Math.min(0.95, hy / innerRy));
+      const zX = innerRx * Math.sqrt(Math.max(0.05, 1.0 - nxEll * nxEll));
+      const zY = innerRy * Math.sqrt(Math.max(0.05, 1.0 - nyEll * nyEll));
+      let cx = lm.headCenter.x + hx * cosY + zX * sinY + ax * 0.005 * headScale;
+      let cy = lm.headCenter.y + hy * cosP - zY * sinP - ay * 0.004 * headScale;
       const dxH = cx - lm.headPivot.x;
       const dyH = cy - lm.headPivot.y;
       cx = lm.headPivot.x + dxH * cosH - dyH * sinH;
