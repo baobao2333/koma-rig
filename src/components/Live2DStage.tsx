@@ -194,16 +194,20 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         target.breath = Math.min(1, Math.max(0, base.breath + breathWave * 0.65));
       }
 
-      // 2) Cursor / Drag Follow
+      // 2) Cursor / Drag Follow (Circular Soft-Clamp + Gaze-First Atelier hierarchy)
       if (s.dragFollow && pointerTargetRef.current.active) {
         const { nx, ny } = pointerTargetRef.current;
-        target.angleX = Math.max(-30, Math.min(30, base.angleX + nx * 24));
-        target.angleY = Math.max(-30, Math.min(30, base.angleY - ny * 20));
-        target.angleZ = Math.max(-30, Math.min(30, base.angleZ + nx * 7));
-        target.eyeBallX = Math.max(-1, Math.min(1, base.eyeBallX + nx * 0.85));
-        target.eyeBallY = Math.max(-1, Math.min(1, base.eyeBallY - ny * 0.72));
-        target.bodyAngleX = Math.max(-10, Math.min(10, base.bodyAngleX + nx * 3.8));
-        target.bodyAngleZ = Math.max(-10, Math.min(10, base.bodyAngleZ + nx * 2.2));
+        const r = Math.hypot(nx, ny);
+        const softScale = r > 1e-4 ? Math.tanh(r * 1.05) / r : 0;
+        const mx = nx * softScale;
+        const my = ny * softScale;
+        target.angleX = Math.max(-30, Math.min(30, base.angleX + mx * 20));
+        target.angleY = Math.max(-30, Math.min(30, base.angleY - my * 16));
+        target.angleZ = Math.max(-30, Math.min(30, base.angleZ + mx * 6.5));
+        target.eyeBallX = Math.max(-1, Math.min(1, base.eyeBallX + mx * 0.95));
+        target.eyeBallY = Math.max(-1, Math.min(1, base.eyeBallY - my * 0.85));
+        target.bodyAngleX = Math.max(-10, Math.min(10, base.bodyAngleX + mx * 3.4));
+        target.bodyAngleZ = Math.max(-10, Math.min(10, base.bodyAngleZ + mx * 2.0));
       }
 
       // 3) Procedural Motion Override
@@ -251,14 +255,15 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         Object.assign(target, externalMocapRef.current.frame.params);
       }
 
-      // Smooth exponential damping for silky Live2D feel
+      // Smooth exponential damping for silky Live2D feel (eyes lead briskly, head & body follow gracefully)
       const lerpFast = 1 - Math.exp(-18 * dt);
       const lerpMed = 1 - Math.exp(-11 * dt);
+      const lerpHead = 1 - Math.exp(-8.5 * dt);
       const sp = smoothParamsRef.current;
 
-      sp.angleX += (target.angleX - sp.angleX) * lerpMed;
-      sp.angleY += (target.angleY - sp.angleY) * lerpMed;
-      sp.angleZ += (target.angleZ - sp.angleZ) * lerpMed;
+      sp.angleX += (target.angleX - sp.angleX) * lerpHead;
+      sp.angleY += (target.angleY - sp.angleY) * lerpHead;
+      sp.angleZ += (target.angleZ - sp.angleZ) * lerpHead;
       sp.eyeLOpen += (target.eyeLOpen - sp.eyeLOpen) * lerpFast;
       sp.eyeROpen += (target.eyeROpen - sp.eyeROpen) * lerpFast;
       sp.eyeBallX += (target.eyeBallX - sp.eyeBallX) * lerpFast;
@@ -266,8 +271,8 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       sp.browY += (target.browY - sp.browY) * lerpMed;
       sp.mouthOpenY += (target.mouthOpenY - sp.mouthOpenY) * lerpFast;
       sp.cheekBlush += (target.cheekBlush - sp.cheekBlush) * lerpMed;
-      sp.bodyAngleX += (target.bodyAngleX - sp.bodyAngleX) * lerpMed;
-      sp.bodyAngleZ += (target.bodyAngleZ - sp.bodyAngleZ) * lerpMed;
+      sp.bodyAngleX += (target.bodyAngleX - sp.bodyAngleX) * lerpHead;
+      sp.bodyAngleZ += (target.bodyAngleZ - sp.bodyAngleZ) * lerpHead;
       sp.breath += (target.breath - sp.breath) * lerpMed;
       sp.physicsStrength = target.physicsStrength;
       sp.bustPhysics = target.bustPhysics;
@@ -355,8 +360,8 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
     const ny = ((clientY - rect.top) / rect.height) * 2 - 1;
     pointerTargetRef.current = {
       active: true,
-      nx: Math.max(-1, Math.min(1, nx * 1.15)),
-      ny: Math.max(-1, Math.min(1, ny * 1.15)),
+      nx: Math.max(-1.8, Math.min(1.8, nx * 1.2)),
+      ny: Math.max(-1.8, Math.min(1.8, ny * 1.2)),
     };
   };
 
