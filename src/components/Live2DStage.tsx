@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type {
   AvatarLandmarks,
   AvatarModel,
@@ -16,12 +16,23 @@ import {
 } from '../engine/physics';
 import { evaluateOrganicIdle } from '../engine/idleChoreographer';
 import { MOTION_PRESETS } from '../engine/presets';
+import {
+  StageVideoRecorder,
+  type RecordingResult,
+  type RecordingStartInfo,
+} from '../utils/stageRecorder';
+
+export interface Live2DStageHandle {
+  startRecording: () => RecordingStartInfo;
+  stopRecording: () => Promise<RecordingResult | null>;
+}
 
 interface Live2DStageProps {
   model: AvatarModel;
   manualParams: RigParams;
   settings: ViewerSettings;
   activeMotion: { id: MotionId; startedAt: number } | null;
+  isRecording?: boolean;
   highlightedPartId: string | null;
   resetCameraTrigger: number;
   onFpsUpdate: (fps: number) => void;
@@ -61,18 +72,22 @@ const LANDMARK_PINS: Array<{ key: LandmarkPinKey; label: string; color: string }
   { key: 'bustCenter', label: '胸部物理点', color: '#be123c' },
 ];
 
-export const Live2DStage: React.FC<Live2DStageProps> = ({
-  model,
-  manualParams,
-  settings,
-  activeMotion,
-  highlightedPartId,
-  resetCameraTrigger,
-  onFpsUpdate,
-  onEffectiveParamsSample,
-  onLandmarksChange,
-  onMotionComplete,
-}) => {
+export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(function Live2DStage(
+  {
+    model,
+    manualParams,
+    settings,
+    activeMotion,
+    isRecording = false,
+    highlightedPartId,
+    resetCameraTrigger,
+    onFpsUpdate,
+    onEffectiveParamsSample,
+    onLandmarksChange,
+    onMotionComplete,
+  },
+  ref
+) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<Live2DWebGLRenderer | null>(null);
@@ -90,6 +105,8 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
   settingsRef.current = settings;
   const activeMotionRef = useRef(activeMotion);
   activeMotionRef.current = activeMotion;
+  const isRecordingRef = useRef(isRecording);
+  isRecordingRef.current = isRecording;
   const highlightedPartRef = useRef(highlightedPartId);
   highlightedPartRef.current = highlightedPartId;
 
@@ -97,6 +114,50 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
   const idleMicroWeightRef = useRef(1);
   const smoothParamsRef = useRef<RigParams>({ ...manualParams });
   const externalMocapRef = useRef<{ frame: MocapFrame; receivedAt: number } | null>(null);
+  const recorderRef = useRef<StageVideoRecorder | null>(null);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      startRecording() {
+        const canvas = canvasRef.current;
+        const renderer = rendererRef.current;
+        if (!canvas || !renderer) {
+          throw new Error('WebGL 舞台尚未就绪，请稍后再试。');
+        }
+        if (recorderRef.current) {
+          return recorderRef.current.getInfo();
+        }
+        // Synchronously render one fresh frame before initializing recorder so
+        // preserveDrawingBuffer=false never yields a blank silhouette scan or blank frame 0.
+        renderer.render(
+          modelRef.current,
+          smoothParamsRef.current,
+          physicsRef.current,
+          cameraRef.current,
+          {
+            showMesh: settingsRef.current.showMesh,
+            highlightedPartId: null,
+          }
+        );
+        const rec = new StageVideoRecorder(
+          canvas,
+          modelRef.current,
+          cameraRef.current,
+          settingsRef.current.background
+        );
+        recorderRef.current = rec;
+        return rec.getInfo();
+      },
+      async stopRecording() {
+        const rec = recorderRef.current;
+        recorderRef.current = null;
+        if (!rec) return null;
+        return rec.stop();
+      },
+    }),
+    []
+  );
 
   // Pointer tracking state (auto-releases after ~1.8s of mouse stillness so idle playback resumes!)
   const pointerTargetRef = useRef({ active: false, nx: 0, ny: 0, lastMovedAt: 0 });
@@ -197,11 +258,12 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         target.breath = Math.min(1, Math.max(0, base.breath + breathWave * 0.65));
       }
 
-      // 2) Cursor / Drag Follow (Circular Soft-Clamp; auto-yields after 1.8s of mouse stillness!)
+      // 2) Cursor / Drag Follow (Circular Soft-Clamp; auto-yields after 1.8s of mouse stillness,
+      // and ignores passive hover while recording so clicking "Stop Record" never jerks the gaze!)
       const isDraggingLook = dragStateRef.current.mode === 'look';
       const pointerFresh =
         pointerTargetRef.current.active &&
-        (isDraggingLook || now - pointerTargetRef.current.lastMovedAt < 1800);
+        (isDraggingLook || (!isRecordingRef.current && now - pointerTargetRef.current.lastMovedAt < 1800));
       const pointerTracking = Boolean(s.dragFollow && !s.editLandmarks && pointerFresh);
       if (pointerTracking) {
         const { nx, ny } = pointerTargetRef.current;
@@ -219,7 +281,7 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       }
 
       // 2.5) Subtle continuous organic sway between dock combos so the character always feels alive
-      const desiredMicro = s.autoIdle && !s.editLandmarks && !pointerTracking ? 1 : 0;
+      const desiredMicro = (s.autoIdle || isRecordingRef.current) && !s.editLandmarks && !pointerTracking ? 1 : 0;
       const microRate = desiredMicro < idleMicroWeightRef.current ? 10 : 4;
       idleMicroWeightRef.current +=
         (desiredMicro - idleMicroWeightRef.current) * (1 - Math.exp(-microRate * dt));
@@ -315,8 +377,13 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       // Render WebGL Live2D ArtMeshes
       renderer.render(modelRef.current, sp, physicsRef.current, cameraRef.current, {
         showMesh: s.showMesh,
-        highlightedPartId: highlightedPartRef.current,
+        highlightedPartId: recorderRef.current ? null : highlightedPartRef.current,
       });
+
+      // Synchronously composite fresh WebGL backbuffer onto tight-framed portrait recording canvas
+      if (recorderRef.current) {
+        recorderRef.current.captureFrame(canvas, now);
+      }
 
       // Report live FPS
       fpsFrames++;
@@ -339,6 +406,10 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      if (recorderRef.current) {
+        void recorderRef.current.stop();
+        recorderRef.current = null;
+      }
       renderer.dispose();
       rendererRef.current = null;
     };
@@ -596,4 +667,4 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       )}
     </div>
   );
-};
+});

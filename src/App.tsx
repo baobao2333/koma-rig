@@ -7,6 +7,8 @@ import {
   KeyRound,
   Crosshair,
   Video,
+  Circle,
+  Square,
   RotateCcw,
   Loader2,
   ImagePlus,
@@ -38,7 +40,7 @@ import {
   getBuiltinPresetById,
   isBuiltinPresetId,
 } from './engine/defaultPreset';
-import { Live2DStage } from './components/Live2DStage';
+import { Live2DStage, type Live2DStageHandle } from './components/Live2DStage';
 import { PartsLayerRail } from './components/PartsLayerRail';
 import { ParamSidebar } from './components/ParamSidebar';
 import { CreatorModal } from './components/CreatorModal';
@@ -55,6 +57,7 @@ import {
   exportHistoryBackupZip,
   importRigFromFile,
 } from './utils/rigArchive';
+import { triggerVideoDownload } from './utils/stageRecorder';
 import {
   buildHeadRoiCrop,
   buildRegistrationRetryInstruction,
@@ -108,6 +111,18 @@ export default function App() {
     background: 'paper',
   });
   const [idleActLabel, setIdleActLabel] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordElapsedSec, setRecordElapsedSec] = useState(0);
+  const [recordMeta, setRecordMeta] = useState<{
+    width: number;
+    height: number;
+    ext: string;
+  } | null>(null);
+
+  const stageRef = useRef<Live2DStageHandle>(null);
+  const isRecordingRef = useRef(false);
+  isRecordingRef.current = isRecording;
+  const recordStartedAtRef = useRef<number>(0);
 
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -293,10 +308,64 @@ export default function App() {
     []
   );
 
+  const handleToggleRecording = useCallback(async () => {
+    if (isRecordingRef.current) {
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      setRecordMeta(null);
+      try {
+        const res = await stageRef.current?.stopRecording();
+        if (!res || res.blob.size === 0) {
+          showToast('录制时间过短，未生成有效视频数据');
+          return;
+        }
+        triggerVideoDownload(res.blob, model.name, res.ext);
+        const sec = (res.durationMs / 1000).toFixed(1);
+        showToast(
+          `录制完成并开始下载（${sec}s · ${res.width}×${res.height} · ${res.ext.toUpperCase()}）`
+        );
+      } catch (err: any) {
+        showToast(err?.message || '结束录制失败');
+      }
+      return;
+    }
+
+    // Start tight-framed HD recording & immediately launch continuous Expression × Motion showcase loop
+    try {
+      if (settings.editLandmarks) {
+        setSettings((s) => ({ ...s, editLandmarks: false }));
+      }
+      const info = stageRef.current?.startRecording();
+      if (!info) {
+        showToast('舞台尚未就绪，请稍后再试');
+        return;
+      }
+      isRecordingRef.current = true;
+      recordStartedAtRef.current = performance.now();
+      setRecordElapsedSec(0);
+      setRecordMeta({ width: info.width, height: info.height, ext: info.ext });
+      setActiveMotion(null);
+      setToast(null);
+      setIsRecording(true);
+    } catch (err: any) {
+      showToast(err?.message || '当前浏览器不支持视频录制');
+    }
+  }, [model.name, settings.editLandmarks, showToast]);
+
+  // Live recording elapsed timer
+  useEffect(() => {
+    if (!isRecording) return;
+    const id = window.setInterval(() => {
+      setRecordElapsedSec(Math.floor((performance.now() - recordStartedAtRef.current) / 1000));
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [isRecording]);
+
   // Track global pointer/keyboard activity so random Expression × Motion rotation runs
   // whenever the user's mouse has been still for a moment, and yields immediately when they move!
   useEffect(() => {
     const onUserMove = (e: PointerEvent) => {
+      if (isRecordingRef.current) return;
       const dist = Math.hypot(
         e.clientX - lastPointerXYRef.current.x,
         e.clientY - lastPointerXYRef.current.y
@@ -310,6 +379,7 @@ export default function App() {
       }
     };
     const onUserAction = () => {
+      if (isRecordingRef.current) return;
       lastUserActivityAtRef.current = performance.now();
     };
     window.addEventListener('pointermove', onUserMove, { passive: true });
@@ -324,10 +394,12 @@ export default function App() {
     };
   }, [applyExpressionPreset]);
 
-  // Random Dock Expression × Motion Auto-Rotator (800ms–2000ms random interval after mouse stillness)
+  // Random Dock Expression × Motion Auto-Rotator:
+  // - During recording: launches lively Expression × Motion combos immediately (450ms–1050ms gaps)
+  // - During idle browsing: runs after mouse stillness (~1.8s) with 800ms–2000ms random gaps
   useEffect(() => {
     const canAutoPlay =
-      settings.autoIdle &&
+      (isRecording || settings.autoIdle) &&
       !settings.editLandmarks &&
       !creatorOpen &&
       !settingsOpen &&
@@ -346,54 +418,68 @@ export default function App() {
 
     const MOUSE_IDLE_THRESHOLD_MS = 1800;
 
+    const triggerRandomCombo = () => {
+      const prevMotion = lastAutoComboRef.current.motion;
+      const prevExpr = lastAutoComboRef.current.expr;
+
+      // During recording, prioritize vivid non-neutral expressions so every beat feels expressive
+      const exprPool = isRecordingRef.current
+        ? EXPRESSION_PRESETS.filter((e) => e.id !== 'normal' && e.id !== prevExpr)
+        : EXPRESSION_PRESETS.filter((e) => e.id !== prevExpr);
+      const pickedExpr =
+        exprPool[Math.floor(Math.random() * exprPool.length)] || EXPRESSION_PRESETS[0];
+
+      // Avoid awkward combos like sleeping while jumping/talking
+      const allowedMotions = MOTION_PRESETS.filter((m) => {
+        if (m.id === prevMotion) return false;
+        if (pickedExpr.id === 'sleepy' && (m.id === 'bounce' || m.id === 'talk')) return false;
+        return true;
+      });
+      const pickedMotion =
+        allowedMotions[Math.floor(Math.random() * allowedMotions.length)] ||
+        MOTION_PRESETS[0];
+
+      lastAutoComboRef.current = { expr: pickedExpr.id, motion: pickedMotion.id };
+      applyExpressionPreset(pickedExpr.id, true);
+      setActiveMotion({ id: pickedMotion.id, startedAt: performance.now() });
+      setIdleActLabel(`${pickedExpr.label} · ${pickedMotion.label}`);
+    };
+
     const scheduleNext = (delayMs: number) => {
       if (cancelled) return;
       timerId = window.setTimeout(() => {
         if (cancelled) return;
-        const now = performance.now();
-        const idleFor =
-          lastUserActivityAtRef.current === 0
-            ? MOUSE_IDLE_THRESHOLD_MS
-            : now - lastUserActivityAtRef.current;
+        if (!isRecordingRef.current) {
+          const now = performance.now();
+          const idleFor =
+            lastUserActivityAtRef.current === 0
+              ? MOUSE_IDLE_THRESHOLD_MS
+              : now - lastUserActivityAtRef.current;
 
-        if (idleFor < MOUSE_IDLE_THRESHOLD_MS) {
-          scheduleNext(Math.max(300, MOUSE_IDLE_THRESHOLD_MS - idleFor + 150));
-          return;
+          if (idleFor < MOUSE_IDLE_THRESHOLD_MS) {
+            scheduleNext(Math.max(300, MOUSE_IDLE_THRESHOLD_MS - idleFor + 150));
+            return;
+          }
         }
-
-        const prevMotion = lastAutoComboRef.current.motion;
-        const prevExpr = lastAutoComboRef.current.expr;
-
-        const exprCandidates = EXPRESSION_PRESETS.filter((e) => e.id !== prevExpr);
-        const pickedExpr =
-          exprCandidates[Math.floor(Math.random() * exprCandidates.length)] ||
-          EXPRESSION_PRESETS[0];
-
-        // Avoid awkward combos like sleeping while jumping/talking
-        const allowedMotions = MOTION_PRESETS.filter((m) => {
-          if (m.id === prevMotion) return false;
-          if (pickedExpr.id === 'sleepy' && (m.id === 'bounce' || m.id === 'talk')) return false;
-          return true;
-        });
-        const pickedMotion =
-          allowedMotions[Math.floor(Math.random() * allowedMotions.length)] ||
-          MOTION_PRESETS[0];
-
-        lastAutoComboRef.current = { expr: pickedExpr.id, motion: pickedMotion.id };
-        applyExpressionPreset(pickedExpr.id, true);
-        setActiveMotion({ id: pickedMotion.id, startedAt: performance.now() });
-        setIdleActLabel(`${pickedExpr.label} · ${pickedMotion.label}`);
+        triggerRandomCombo();
       }, delayMs);
     };
 
-    const randomGapMs = Math.round(800 + Math.random() * 1200);
-    const now = performance.now();
-    const waitForMouseIdle =
-      lastUserActivityAtRef.current === 0
-        ? 0
-        : Math.max(0, MOUSE_IDLE_THRESHOLD_MS - (now - lastUserActivityAtRef.current));
-
-    scheduleNext(waitForMouseIdle + randomGapMs);
+    if (isRecording) {
+      // Right when recording starts, fire the first combo almost immediately (~200ms);
+      // subsequent combos during recording have brisk 450–1050ms breathing gaps.
+      const justStarted = performance.now() - recordStartedAtRef.current < 600;
+      const gapMs = justStarted ? 200 : Math.round(450 + Math.random() * 600);
+      scheduleNext(gapMs);
+    } else {
+      const randomGapMs = Math.round(800 + Math.random() * 1200);
+      const now = performance.now();
+      const waitForMouseIdle =
+        lastUserActivityAtRef.current === 0
+          ? 0
+          : Math.max(0, MOUSE_IDLE_THRESHOLD_MS - (now - lastUserActivityAtRef.current));
+      scheduleNext(waitForMouseIdle + randomGapMs);
+    }
 
     return () => {
       cancelled = true;
@@ -402,6 +488,7 @@ export default function App() {
       }
     };
   }, [
+    isRecording,
     settings.autoIdle,
     settings.editLandmarks,
     creatorOpen,
@@ -1161,10 +1248,12 @@ export default function App() {
         {/* CENTER STAGE + BOTTOM FLOATING KINETIC DOCK */}
         <main className="relative flex-1 h-full min-w-0 overflow-hidden">
           <Live2DStage
+            ref={stageRef}
             model={model}
             manualParams={params}
             settings={settings}
             activeMotion={activeMotion}
+            isRecording={isRecording}
             highlightedPartId={highlightedPartId}
             resetCameraTrigger={resetCameraTrigger}
             onFpsUpdate={setFps}
@@ -1172,6 +1261,35 @@ export default function App() {
             onLandmarksChange={handleLandmarksChange}
             onMotionComplete={() => setActiveMotion(null)}
           />
+
+          {/* Floating Live Recording Control Bar (pure UI overlay, never baked into exported video) */}
+          {isRecording && (
+            <div className="absolute top-12 left-1/2 -translate-x-1/2 z-30 pointer-events-auto">
+              <div className="inline-flex items-center gap-2.5 rounded-full border border-[#DC2626]/35 bg-[#1A1917]/92 backdrop-blur-md px-3.5 py-1.5 text-xs text-white shadow-xl">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#FCA5A5]">
+                  <span className="w-2 h-2 rounded-full bg-[#EF4444] animate-pulse" />
+                  REC {String(Math.floor(recordElapsedSec / 60)).padStart(2, '0')}:
+                  {String(recordElapsedSec % 60).padStart(2, '0')}
+                </span>
+                {recordMeta && (
+                  <span className="text-[10.5px] font-mono-num text-white/65">
+                    {recordMeta.width}×{recordMeta.height}
+                  </span>
+                )}
+                <span className="text-[11px] text-white/80 hidden sm:inline">
+                  自动轮播表情与动作中
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleRecording}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] px-2.5 py-0.5 text-[11px] font-semibold text-white transition cursor-pointer"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  结束并下载
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Subtle top-left interaction legend + live autonomous performance pill */}
           <div className="pointer-events-none absolute top-4 left-4 z-20 flex items-center gap-2 flex-wrap">
@@ -1205,12 +1323,12 @@ export default function App() {
           </div>
 
           {/* BOTTOM FLOATING PERFORMANCE DOCK (Clean balanced 2-row compact dock) */}
-          <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 max-w-[94%] pointer-events-auto">
+          <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 max-w-[96%] pointer-events-auto">
             <div className="flex flex-col gap-1.5 rounded-xl border border-[#DFD9CE] bg-white/90 backdrop-blur-xl px-3 py-2 shadow-[0_8px_24px_rgba(26,25,23,0.09)]">
               {/* Row 1: Expressions + View Reset */}
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  <span className="text-[10px] font-semibold text-[#8C867D] w-7 shrink-0">
+                <div className="flex items-center gap-1 flex-nowrap">
+                  <span className="text-[10px] font-semibold text-[#8C867D] w-7 shrink-0 whitespace-nowrap">
                     表情
                   </span>
                   {EXPRESSION_PRESETS.map((expr) => {
@@ -1219,7 +1337,7 @@ export default function App() {
                       <button
                         key={expr.id}
                         onClick={() => handleExpressionClick(expr.id)}
-                        className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                        className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
                           active
                             ? 'bg-[#254EDB] text-white shadow-xs'
                             : 'bg-[#F4F1EA] text-[#3B3834] hover:bg-[#E8E3D9]'
@@ -1230,21 +1348,21 @@ export default function App() {
                     );
                   })}
                 </div>
-                <div className="h-4 w-[1px] bg-[#E2DDD3]" />
+                <div className="h-4 w-[1px] bg-[#E2DDD3] shrink-0" />
                 <button
                   onClick={() => setResetCameraTrigger((n) => n + 1)}
                   title="重置画布视角"
-                  className="inline-flex items-center gap-1 rounded-md border border-[#E2DDD3] bg-[#FAF8F4] hover:bg-[#EFECE4] px-2 py-0.5 text-[10.5px] font-medium text-[#4C4843] transition cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#E2DDD3] bg-[#FAF8F4] hover:bg-[#EFECE4] px-2 py-0.5 text-[10.5px] font-medium text-[#4C4843] whitespace-nowrap transition cursor-pointer shrink-0"
                 >
                   <RotateCcw className="w-3 h-3" />
                   复位
                 </button>
               </div>
 
-              {/* Row 2: Motions + Phase-2 MoCap Ready */}
+              {/* Row 2: Motions + Video Recorder + Phase-2 MoCap Ready */}
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  <span className="text-[10px] font-semibold text-[#8C867D] w-7 shrink-0">
+                <div className="flex items-center gap-1 flex-nowrap">
+                  <span className="text-[10px] font-semibold text-[#8C867D] w-7 shrink-0 whitespace-nowrap">
                     动作
                   </span>
                   {MOTION_PRESETS.map((m) => {
@@ -1253,7 +1371,7 @@ export default function App() {
                       <button
                         key={m.id}
                         onClick={() => handleMotionClick(m.id)}
-                        className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                        className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
                           active
                             ? 'bg-[#E85D2A] text-white shadow-xs'
                             : 'bg-white border border-[#E2DDD3] text-[#3B3834] hover:border-[#E85D2A]/50 hover:text-[#E85D2A]'
@@ -1264,16 +1382,46 @@ export default function App() {
                     );
                   })}
                 </div>
-                <div className="h-4 w-[1px] bg-[#E2DDD3]" />
-                <button
-                  onClick={() =>
-                    showToast('二期摄像头动捕总线 window.__NANO_LIVE2D_BUS__ 已就绪，后续接入 MediaPipe 即可实时驱动！')
-                  }
-                  className="inline-flex items-center gap-1 rounded-md border border-[#0D9488]/30 bg-[#0D9488]/8 hover:bg-[#0D9488]/15 px-2 py-0.5 text-[10.5px] font-medium text-[#0F766E] transition cursor-pointer shrink-0"
-                >
-                  <Video className="w-3 h-3" />
-                  动捕就绪
-                </button>
+                <div className="h-4 w-[1px] bg-[#E2DDD3] shrink-0" />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleRecording}
+                    title={
+                      isRecording
+                        ? '点击结束录制并自动下载视频'
+                        : '点击开始录制角色紧凑画幅视频（自动循环演示动作与表情）'
+                    }
+                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap transition cursor-pointer shrink-0 ${
+                      isRecording
+                        ? 'border-[#DC2626] bg-[#DC2626] hover:bg-[#B91C1C] text-white shadow-xs'
+                        : 'border-[#DC2626]/35 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C]'
+                    }`}
+                  >
+                    {isRecording ? (
+                      <>
+                        <Square className="w-2.5 h-2.5 fill-current" />
+                        结束 {String(Math.floor(recordElapsedSec / 60)).padStart(2, '0')}:
+                        {String(recordElapsedSec % 60).padStart(2, '0')}
+                      </>
+                    ) : (
+                      <>
+                        <Circle className="w-2.5 h-2.5 fill-[#DC2626] text-[#DC2626]" />
+                        录制视频
+                      </>
+                    )}
+                  </button>
+                  <button
+                    onClick={() =>
+                      showToast('二期摄像头动捕总线 window.__NANO_LIVE2D_BUS__ 已就绪，后续接入 MediaPipe 即可实时驱动！')
+                    }
+                    title="二期摄像头动捕总线已就绪"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#0D9488]/30 bg-[#0D9488]/8 hover:bg-[#0D9488]/15 px-2 py-0.5 text-[10.5px] font-medium text-[#0F766E] whitespace-nowrap transition cursor-pointer shrink-0"
+                  >
+                    <Video className="w-3 h-3" />
+                    动捕
+                  </button>
+                </div>
               </div>
             </div>
           </div>
