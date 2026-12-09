@@ -204,7 +204,7 @@ export function decodeInputImage(input: string) {
 type ImageRequest = {
   prompt: string;
   inputImage?: string;
-  aspectRatio: NonNullable<GenerateCharacterRequest['aspectRatio']>;
+  aspectRatio?: GenerateCharacterRequest['aspectRatio'];
   imageSize: NonNullable<GenerateCharacterRequest['imageSize']>;
 };
 
@@ -277,7 +277,10 @@ async function requestImage(cfg: ImageGenHttpConfig, req: ImageRequest, signal?:
     ...init, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const sendChat = () => {
-    const text = `${req.prompt}\nOutput a transparent RGBA PNG. Target aspect ratio: ${req.aspectRatio}; resolution: ${req.imageSize}.`;
+    const canvas = req.aspectRatio
+      ? `Target aspect ratio: ${req.aspectRatio}; resolution: ${req.imageSize}.`
+      : 'Preserve the input canvas aspect ratio and dimensions.';
+    const text = `${req.prompt}\nOutput a transparent RGBA PNG. ${canvas}`;
     const content = req.inputImage ? [
       { type: 'text', text }, { type: 'image_url', image_url: { url: req.inputImage } },
     ] : text;
@@ -291,12 +294,15 @@ async function requestImage(cfg: ImageGenHttpConfig, req: ImageRequest, signal?:
   if (baseUrl.toLowerCase().includes('openrouter.ai')) {
     response = await sendChat();
   } else {
-    const fields = {
+    const fields: Record<string, string> = {
       model: cfg.model, prompt: req.prompt, background: 'transparent', output_format: 'png',
-      ...(baseUrl.toLowerCase().includes('vibeshell.ai')
-        ? { aspect_ratio: req.aspectRatio, resolution: req.imageSize }
-        : { size: mapHttpImageSize(cfg.model, req.aspectRatio, req.imageSize) }),
     };
+    if (baseUrl.toLowerCase().includes('vibeshell.ai')) {
+      if (req.aspectRatio) fields.aspect_ratio = req.aspectRatio;
+      fields.resolution = req.imageSize;
+    } else if (req.aspectRatio) {
+      fields.size = mapHttpImageSize(cfg.model, req.aspectRatio, req.imageSize);
+    }
     if (input) {
       const form = new FormData();
       for (const [name, value] of Object.entries(fields)) form.set(name, value);
@@ -324,7 +330,7 @@ export async function generateCharacterViaHttp(cfg: ImageGenHttpConfig, req: Gen
 export function isolateCharacterBackgroundViaHttp(
   cfg: ImageGenHttpConfig, imageInput: string, imageSize: '1K' | '2K' = '1K', signal?: AbortSignal
 ) {
-  return requestImage(cfg, { prompt: buildBackgroundRemovalPrompt(), inputImage: imageInput, aspectRatio: '3:4', imageSize }, signal);
+  return requestImage(cfg, { prompt: buildBackgroundRemovalPrompt(), inputImage: imageInput, imageSize }, signal);
 }
 
 export async function testHttpImageGenConnection(cfg: ImageGenHttpConfig, signal?: AbortSignal): Promise<ImageGenConnectionResult> {

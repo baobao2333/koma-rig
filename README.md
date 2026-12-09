@@ -122,7 +122,7 @@ cp .env.example .env
 npm run dev
 ```
 
-启动后访问前端开发地址（默认 `http://127.0.0.1:5173`），后端 API 服务运行在 `http://127.0.0.1:3001`。
+启动后访问前端开发地址（默认 `http://localhost:5173`），Vite 将 `/api` 请求代理到 `http://127.0.0.1:3001`。请继续使用 `localhost` 打开开发前端，以便读取并迁移该来源下保存的旧版配置。
 
 ### 4. 构建与生产运行（Node.js）
 
@@ -131,7 +131,7 @@ npm run build
 npm start
 ```
 
-生产模式下，Express 托管 `dist/` 与 `/api/*`，默认只监听 `127.0.0.1`。可用 `HOST` 和 `PORT`（或 `--port 9000`）调整监听地址。CLI 默认拒绝非回环连接；只有可信部署才应开启 `ALLOW_REMOTE_CODEX_CLI=true`。不要把接入本机 OAuth 的接口通过回环反向代理暴露给不受信任的用户；公开部署请用 HTTP 生图。
+生产模式下，Express 托管 `dist/` 与 `/api/*`，默认只监听 `127.0.0.1`。可用 `HOST` 和 `PORT`（或 `--port 9000`）调整监听地址。CLI 默认拒绝非回环连接，浏览器请求还必须来自回环来源且不能是跨站请求；只有可信部署才应开启 `ALLOW_REMOTE_CODEX_CLI=true`。不要把接入本机 OAuth 的接口通过回环反向代理暴露给不受信任的用户；公开部署请用 HTTP 生图。
 
 ### 5. 一键部署到 Cloudflare Workers
 

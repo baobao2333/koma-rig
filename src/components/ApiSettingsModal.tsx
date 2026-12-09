@@ -111,6 +111,13 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     setTestResult('imagegen');
     setProfiles((p) => ({ ...p, imageGen: patch(p.imageGen) }));
   };
+  const updateImageGenHttpEndpoint = (baseUrl: string, model?: string) => {
+    updateImageGen((p) => {
+      const origin = URL.parse(baseUrl)?.origin;
+      const sameOrigin = origin && origin !== 'null' && origin === URL.parse(p.http.baseUrl)?.origin;
+      return { ...p, http: { baseUrl, model: model ?? p.http.model, apiKey: sameOrigin ? p.http.apiKey : '' } };
+    });
+  };
 
   const activeProvider: ApiProviderMode = profiles.activeProvider;
   const meta = PROVIDER_DEFAULTS[activeProvider];
@@ -130,7 +137,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     setTestResult(tab);
     try {
       if (tab === 'imagegen') {
-        const { message } = await testImageGenConnectionApi(imageGen);
+        const { message } = await testImageGenConnectionApi(imageGenChanged ? imageGen : undefined);
         setTestResult(tab, { ok: true, msg: message });
       } else {
         const { message, imageModel } = await testConnectionApi(getActiveApiConfig(profiles));
@@ -243,7 +250,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                         const selected = imageGen.http.baseUrl === baseUrl && imageGen.http.model === model;
                         return (
                           <button key={label} type="button" aria-pressed={selected}
-                            onClick={() => updateImageGen((p) => ({ ...p, http: { ...p.http, baseUrl, model } }))}
+                            onClick={() => updateImageGenHttpEndpoint(baseUrl, model)}
                             className={`rounded-md border px-2 py-1 text-[10.5px] font-medium cursor-pointer ${selected
                               ? 'border-[#254EDB]/40 bg-[#254EDB]/10 text-[#254EDB]' : 'border-[#DFD9CE] bg-[#FAF8F4] text-[#5D5851]'}`}
                           >{label}</button>
@@ -253,7 +260,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                     <label className="block space-y-1.5 text-xs font-semibold">
                       Base URL
                       <input type="url" className={INPUT_CLASS} value={imageGen.http.baseUrl}
-                        onChange={(e) => updateImageGen((p) => ({ ...p, http: { ...p.http, baseUrl: e.target.value } }))} />
+                        onChange={(e) => updateImageGenHttpEndpoint(e.target.value)} />
                     </label>
                     <label className="block space-y-1.5 text-xs font-semibold">
                       生图 API Key

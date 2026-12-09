@@ -13,7 +13,7 @@ import {
   mapHttpImageSize, testHttpImageGenConnection,
 } from '../server/codexImageGenHttp.js';
 import { createApp } from '../server/index.js';
-import { migrateProfilesFromRaw } from '../src/services/api.js';
+import { type ImageGenProfile, migrateProfilesFromRaw, testImageGenConnectionApi } from '../src/services/api.js';
 import worker, { type WorkerEnv } from '../worker/index.js';
 
 function png(width: number, color: number, transparency?: Buffer) {
@@ -165,6 +165,8 @@ test('CLI stdin, argument safety, output selection and process lifetime', async 
     assert.equal(path.basename(call.inputPath!), 'input.png');
     assert.equal(call.input, RGB.toString('base64'));
     assert.match(call.prompt, /edit the attached image/);
+    assert.match(call.prompt, /Preserve the input canvas aspect ratio and dimensions/);
+    assert.doesNotMatch(call.prompt, /Target aspect ratio|resolution:/);
     await fake.assertClean(call);
 
     await assert.rejects(runCodexCliImageGen({ prompt: 'escape fixture', inputImage: SOURCE }), /受信任的线程输出目录返回可用图片/);
@@ -267,7 +269,7 @@ test('HTTP imagegen dialects, PNG validation, cancellation and no double-billing
   const cfg = (prefix = '') => ({ baseUrl: `${upstream.url}${prefix}/v1`, apiKey: 'imagegen-test-key', model: 'gpt-image-2' });
   const request = { prompt: 'anime portrait', aspectRatio: '3:4', imageSize: '2K' } as const;
 
-  await t.test('OpenAI JSON and edits multipart use size and native transparent PNG', async () => {
+  await t.test('OpenAI uses size for generation, and edits keep the source canvas and native transparency', async () => {
     assert.equal((await generateCharacterViaHttp(cfg(), request)).imageUrl, IMAGE);
     const gen = upstream.calls.at(-1)!;
     assert.equal(gen.path, '/v1/images/generations');
@@ -279,7 +281,8 @@ test('HTTP imagegen dialects, PNG validation, cancellation and no double-billing
     const edit = upstream.calls.at(-1)!;
     assert.equal(edit.path, '/v1/images/edits');
     const form = await new Response(new Uint8Array(edit.body), { headers: { 'Content-Type': edit.headers['content-type']! } }).formData();
-    assert.equal(form.get('size'), '1024x1536');
+    assert.equal(form.get('size'), null);
+    assert.match(String(form.get('prompt')), /Keep the input canvas dimensions/);
     assert.equal(form.get('background'), 'transparent');
     assert.equal(form.get('output_format'), 'png');
     assert.equal(form.get('aspect_ratio'), null);
@@ -298,10 +301,32 @@ test('HTTP imagegen dialects, PNG validation, cancellation and no double-billing
     assert.equal(vibe.background, 'transparent');
     assert.equal(vibe.output_format, 'png');
     assert.equal(vibe.size, undefined);
+    assert.equal(await isolateCharacterBackgroundViaHttp(cfg('/vibeshell.ai'), SOURCE, '2K'), IMAGE);
+    const edit = upstream.calls.at(-1)!;
+    assert.equal(edit.path, '/vibeshell.ai/v1/images/edits');
+    const form = await new Response(new Uint8Array(edit.body), { headers: { 'Content-Type': edit.headers['content-type']! } }).formData();
+    assert.equal(form.get('aspect_ratio'), null);
+    assert.equal(form.get('size'), null);
+    assert.equal(form.get('resolution'), '2K');
+    assert.equal(form.get('background'), 'transparent');
+    assert.equal(form.get('output_format'), 'png');
     const start = upstream.calls.length;
     await generateCharacterViaHttp(cfg('/openrouter.ai'), request);
     assert.deepEqual(upstream.calls.slice(start).map((c) => c.path), ['/openrouter.ai/v1/chat/completions']);
     assert.deepEqual(JSON.parse(upstream.calls.at(-1)!.body.toString()).modalities, ['image', 'text']);
+  });
+
+  await t.test('chat edits keep the source canvas for both direct and fallback requests', async () => {
+    for (const prefix of ['/openrouter.ai', '/404']) {
+      const start = upstream.calls.length;
+      assert.equal(await isolateCharacterBackgroundViaHttp(cfg(prefix), SOURCE, '2K'), IMAGE);
+      const chatPath = `${prefix}/v1/chat/completions`;
+      assert.deepEqual(upstream.calls.slice(start).map((c) => c.path), prefix === '/404' ? ['/404/v1/images/edits', chatPath] : [chatPath]);
+      const [text, image] = JSON.parse(upstream.calls.at(-1)!.body.toString()).messages[0].content;
+      assert.match(text.text, /Preserve the input canvas aspect ratio and dimensions/);
+      assert.doesNotMatch(text.text, /Target aspect ratio|resolution:/);
+      assert.equal(image.image_url.url, SOURCE);
+    }
   });
 
   await t.test('only a confirmed endpoint mismatch permits a chat fallback', async () => {
@@ -401,6 +426,43 @@ test('Express routes strictly separate codex-imagegen and Nano Banana 3', async 
     assert.deepEqual(await response.json(), { imageUrl: IMAGE, model: 'codex-imagegen' });
     assert.equal((await fake.calls()).length, 1);
     assert.equal(nb.calls.length, 0);
+  });
+
+  await t.test('CLI and CORS preflight admit only same-site loopback browser origins by default', async (t) => {
+    const preflight = (headers: Record<string, string>) => fetch(`${url}/api/test-connection`, {
+      method: 'OPTIONS', headers: { ...headers, 'Access-Control-Request-Method': 'POST' },
+    });
+    for (const origin of ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://[::1]:5173']) {
+      const headers = { Origin: origin, 'Sec-Fetch-Site': 'same-site' };
+      const options = await preflight(headers);
+      assert.equal(options.status, 204);
+      assert.equal(options.headers.get('access-control-allow-origin'), origin);
+      const response = await post('test-connection', { target: 'imagegen' }, headers);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('access-control-allow-origin'), origin);
+      assert.equal((await response.json()).ok, true);
+    }
+
+    const start = (await fake.calls()).length;
+    for (const headers of [
+      { Origin: 'https://localhost.example', 'Sec-Fetch-Site': 'same-site' },
+      { Origin: 'null', 'Sec-Fetch-Site': 'same-site' },
+      { Origin: 'http://localhost:5173', 'Sec-Fetch-Site': 'cross-site' },
+    ]) {
+      const options = await preflight(headers);
+      assert.equal(options.status, 403);
+      assert.equal(options.headers.get('access-control-allow-origin'), null);
+      const response = await post('generate-character', { prompt: 'blocked browser' }, headers);
+      assert.equal(response.status, 403);
+      assert.equal(response.headers.get('access-control-allow-origin'), null);
+      assert.match((await response.json()).error, /回环/);
+    }
+    assert.equal((await fake.calls()).length, start);
+
+    withEnv(t, { ALLOW_REMOTE_CODEX_CLI: 'true' });
+    const headers = { Origin: 'https://example.test', 'Sec-Fetch-Site': 'cross-site' };
+    assert.equal((await preflight(headers)).status, 204);
+    assert.equal((await post('test-connection', { target: 'imagegen' }, headers)).status, 200);
   });
 
   await t.test('canceling a generation HTTP response terminates the child', async () => {
@@ -557,4 +619,38 @@ test('v5 loads v4 relay and Google profiles independently, including the active 
   assert.equal(legacy.activeProvider, 'google');
   assert.equal(legacy.relay.apiKey, '');
   assert.equal(legacy.google.apiKey, 'AIza-fake-legacy');
+});
+
+test('imagegen connection test uses server defaults until a profile is saved or supplied', async (t) => {
+  const storage = new Map<string, string>([['nano_live2d_api_profiles_v4', '{}']]);
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true, value: { getItem: (key: string) => storage.get(key) ?? null },
+  });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const requests: Headers[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/test-connection');
+    assert.deepEqual(JSON.parse(String(init.body)), { target: 'imagegen' });
+    requests.push(new Headers(init.headers));
+    return Response.json({ ok: true });
+  });
+  const v5 = 'nano_live2d_api_profiles_v5';
+  await testImageGenConnectionApi();
+  storage.set(v5, JSON.stringify({ activeProvider: 'google' }));
+  await testImageGenConnectionApi();
+  assert.ok(requests.every((h) => [...h.keys()].every((k) => !k.startsWith('x-imagegen-'))));
+
+  const imageGen: ImageGenProfile = {
+    mode: 'http', cliModel: '', http: { baseUrl: 'https://test.example/v1', apiKey: 'test-imagegen', model: 'saved-model' },
+  };
+  storage.set(v5, JSON.stringify({ imageGen }));
+  await testImageGenConnectionApi();
+  await testImageGenConnectionApi({ ...imageGen, http: { ...imageGen.http, model: 'draft-model' } });
+  assert.deepEqual(requests.slice(2).map((h) => [h.get('x-imagegen-mode'), h.get('x-imagegen-model')]), [
+    ['http', 'saved-model'], ['http', 'draft-model'],
+  ]);
 });

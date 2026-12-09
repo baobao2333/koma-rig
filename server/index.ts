@@ -101,8 +101,17 @@ function validateConfig(cfg: ProviderConfig): string | null {
   return null;
 }
 
+function browserOriginAllowed(req: express.Request): boolean {
+  const origin = req.header('Origin');
+  if (origin === undefined || process.env.ALLOW_REMOTE_CODEX_CLI === 'true') return true;
+  if (req.header('Sec-Fetch-Site') === 'cross-site') return false;
+  const url = URL.parse(origin);
+  return !!url && ['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+}
+
 function cliAllowed(req: express.Request): boolean {
-  return isLoopbackAddress(req.socket.remoteAddress) || process.env.ALLOW_REMOTE_CODEX_CLI === 'true';
+  return process.env.ALLOW_REMOTE_CODEX_CLI === 'true' ||
+    (isLoopbackAddress(req.socket.remoteAddress) && browserOriginAllowed(req));
 }
 
 function imageGenConfigFor(req: express.Request): ImageGenConfig {
@@ -127,7 +136,14 @@ function sendImageGenError(res: express.Response, err: unknown, fallback: string
 
 export function createApp() {
   const app = express();
-  app.use(cors());
+  app.use((req, res, next) => {
+    if (!browserOriginAllowed(req)) {
+      res.status(403).json({ error: '本机 API 默认仅允许来自回环地址的非跨站浏览器请求。' });
+      return;
+    }
+    next();
+  });
+  app.use(cors({ origin: true }));
   app.use(express.json({ limit: '40mb' }));
 
   app.get('/api/health', async (req, res) => {

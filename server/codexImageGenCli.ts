@@ -251,7 +251,9 @@ export async function runCodexCliImageGen(req: CliImageRequest): Promise<string>
     const prompt = [
       `Invoke the built-in image_gen tool directly ONCE to ${inputFile ? 'edit the attached image into' : 'generate'} a transparent-background RGBA PNG.`,
       'Do NOT run shell commands, read skill files, or create scripts.',
-      `Target aspect ratio: ${req.aspectRatio ?? '3:4'}; resolution: ${req.imageSize ?? '1K'}. Preserve the input canvas dimensions for edits.`,
+      inputFile && !req.aspectRatio
+        ? 'Preserve the input canvas aspect ratio and dimensions.'
+        : `Target aspect ratio: ${req.aspectRatio ?? '3:4'}; resolution: ${req.imageSize ?? '1K'}.`,
       req.prompt,
       'Reply with only the saved image path.',
     ].join('\n');

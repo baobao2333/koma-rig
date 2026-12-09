@@ -302,7 +302,7 @@ export async function testConnectionApi(cfg: ApiConnectionConfig): Promise<{
   return data;
 }
 
-export async function testImageGenConnectionApi(cfg: ImageGenProfile): Promise<ImageGenConnectionResult> {
+export async function testImageGenConnectionApi(cfg?: ImageGenProfile): Promise<ImageGenConnectionResult> {
   const res = await fetch('/api/test-connection', {
     method: 'POST',
     headers: buildHeaders(undefined, cfg),

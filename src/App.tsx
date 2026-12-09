@@ -263,7 +263,7 @@ export default function App() {
         </div>
 
         {/* Center: Segmented Stage Controls & Backdrop Swatches */}
-        <div className="hidden xl:flex items-center gap-2.5">
+        <div className="hidden lg:flex items-center gap-1.5 xl:gap-2.5">
           <div className="inline-flex items-center rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] p-0.5">
             {stageToggleButtons.map((btn) => {
               const Icon = btn.icon;
@@ -273,7 +273,7 @@ export default function App() {
                 <button
                   key={btn.key}
                   onClick={() => toggleSetting(btn.key)}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-md px-2 xl:px-2.5 py-1 text-[11.5px] font-medium transition cursor-pointer ${
                     active
                       ? isWarmToggle
                         ? 'bg-[#E85D2A] text-white shadow-xs'
