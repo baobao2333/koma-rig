@@ -1,8 +1,10 @@
 export type PartRole =
   | 'back_hair'
+  | 'skirt_back'
   | 'twin_tail_l'
   | 'twin_tail_r'
   | 'body'
+  | 'skirt_front'
   | 'head_base'
   | 'eye_l'
   | 'eye_r'
@@ -121,6 +123,9 @@ export interface PhysicsState {
   hairR: { angle: number; vel: number };
   bangs: { angle: number; vel: number };
   backHair: { angle: number; vel: number };
+  skirtFront: { angle: number; vel: number };
+  skirtBack: { angle: number; vel: number };
+  accessory: { angle: number; vel: number };
   bust: { offsetY: number; velY: number; offsetX: number; velX: number };
   bounce: { offsetY: number; velY: number };
   prevAngleX: number;

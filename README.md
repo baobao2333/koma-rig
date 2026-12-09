@@ -186,7 +186,7 @@ npx wrangler secret put GEMINI_API_KEY
 ```text
 koma-rig/
 ├── docs/screenshots/          # README 展示截图
-├── public/presets/lily/       # 内置 10 层 Nano Banana 3 预拆件演示角色素材
+├── public/presets/lily/       # 内置 15 层 Nano Banana 3 精细预拆件演示角色素材
 ├── server/
 │   ├── index.ts               # Node.js Express API 服务（本地开发与自托管）
 │   └── nanoBanana.ts          # Gemini 官方 SDK 与 VibeShell / OpenAI 兼容中转适配层

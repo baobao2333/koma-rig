@@ -6,6 +6,9 @@ export function createInitialPhysicsState(): PhysicsState {
     hairR: { angle: 0, vel: 0 },
     bangs: { angle: 0, vel: 0 },
     backHair: { angle: 0, vel: 0 },
+    skirtFront: { angle: 0, vel: 0 },
+    skirtBack: { angle: 0, vel: 0 },
+    accessory: { angle: 0, vel: 0 },
     bust: { offsetY: 0, velY: 0, offsetX: 0, velX: 0 },
     bounce: { offsetY: 0, velY: 0 },
     prevAngleX: 0,
@@ -17,13 +20,16 @@ export function createInitialPhysicsState(): PhysicsState {
 }
 
 /**
- * Trigger a cute vertical bounce ("ぴょん") impulse with secondary hair & bust recoil.
+ * Trigger a cute vertical bounce ("ぴょん") impulse with secondary hair, skirt & bust recoil.
  */
 export function triggerBounceImpulse(state: PhysicsState, strength = 1.0): void {
   state.bounce.velY = -1.75 * strength;
   state.bust.velY = 0.85 * strength;
   state.hairL.vel += (Math.random() > 0.5 ? 1 : -1) * 1.1 * strength;
   state.hairR.vel += (Math.random() > 0.5 ? -1 : 1) * 1.1 * strength;
+  state.skirtFront.vel += (Math.random() > 0.5 ? 1 : -1) * 0.9 * strength;
+  state.skirtBack.vel += (Math.random() > 0.5 ? -1 : 1) * 1.1 * strength;
+  state.accessory.vel += 1.25 * strength;
 }
 
 /**
@@ -72,6 +78,12 @@ export function stepPhysics(
     state.bangs.vel *= decay;
     state.backHair.angle *= decay;
     state.backHair.vel *= decay;
+    state.skirtFront.angle *= decay;
+    state.skirtFront.vel *= decay;
+    state.skirtBack.angle *= decay;
+    state.skirtBack.vel *= decay;
+    state.accessory.angle *= decay;
+    state.accessory.vel *= decay;
     state.bust.offsetY *= decay;
     state.bust.offsetX *= decay;
     return;
@@ -127,6 +139,32 @@ export function stepPhysics(
     gravityTilt * 0.8 + gustR * 0.32 * hairScale + inertiaX * 0.72,
     30,
     4.4,
+    clampedDt
+  );
+
+  // Skirt front & rear cloth pendulums (driven by body sway, wind gusts & vertical bounce!)
+  const skirtBodyInertia = (-velBodyX * 0.016 - params.bodyAngleZ * 0.04) * physScale;
+  stepPendulum(
+    state.skirtFront,
+    skirtBodyInertia + gustL * 0.55 * physScale + bounceRecoil * 0.25,
+    36,
+    4.6,
+    clampedDt
+  );
+  stepPendulum(
+    state.skirtBack,
+    skirtBodyInertia * 1.15 + gustR * 0.72 * physScale - bounceRecoil * 0.3,
+    24,
+    3.8,
+    clampedDt
+  );
+
+  // Hair accessory / ribbon brooch pendulum (crisp springy secondary bounce)
+  stepPendulum(
+    state.accessory,
+    gravityTilt * 0.75 + gustL * 0.48 * hairScale + inertiaX * 0.9 + bounceRecoil * 0.45,
+    62,
+    6.0,
     clampedDt
   );
 

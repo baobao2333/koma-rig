@@ -560,27 +560,36 @@ export class Live2DWebGLRenderer {
     const sinB = Math.sin(bodyZRad);
     const cosB = Math.cos(bodyZRad);
 
-    // Choose pendulum state for hair physics
+    // Choose pendulum state for hair, skirt & accessory physics
     let hairAngle = 0;
+    let isSkirt = false;
     if (part.role === 'twin_tail_l') hairAngle = phys.hairL.angle;
     else if (part.role === 'twin_tail_r') hairAngle = phys.hairR.angle;
-    else if (part.role === 'front_hair' || part.role === 'accessory') hairAngle = phys.bangs.angle;
+    else if (part.role === 'front_hair') hairAngle = phys.bangs.angle;
     else if (part.role === 'back_hair') hairAngle = phys.backHair.angle;
+    else if (part.role === 'accessory') hairAngle = phys.accessory.angle;
+    else if (part.role === 'skirt_front') {
+      hairAngle = phys.skirtFront.angle;
+      isSkirt = true;
+    } else if (part.role === 'skirt_back') {
+      hairAngle = phys.skirtBack.angle;
+      isSkirt = true;
+    }
 
-    // Layer-level opacity modulation (for expression swap layers like mouth / eye_closed)
+    // Layer-level opacity modulation (crisp non-ghosting handoff for mouth & eyes)
     let layerOpacity = part.opacity;
     if (part.role === 'mouth') {
-      layerOpacity *= 1.0 - smoothstep(0.05, 0.28, p.mouthOpenY);
+      layerOpacity *= 1.0 - smoothstep(0.05, 0.15, p.mouthOpenY);
     } else if (part.role === 'mouth_open') {
-      layerOpacity *= smoothstep(0.04, 0.26, p.mouthOpenY);
+      layerOpacity *= smoothstep(0.10, 0.24, p.mouthOpenY);
     } else if (part.role === 'eye_l_pupil') {
-      layerOpacity *= smoothstep(0.1, 0.3, p.eyeLOpen);
+      layerOpacity *= smoothstep(0.12, 0.30, p.eyeLOpen);
     } else if (part.role === 'eye_r_pupil') {
-      layerOpacity *= smoothstep(0.1, 0.3, p.eyeROpen);
+      layerOpacity *= smoothstep(0.12, 0.30, p.eyeROpen);
     } else if (part.role === 'eye_l') {
-      layerOpacity *= smoothstep(0.02, 0.22, p.eyeLOpen);
+      layerOpacity *= smoothstep(0.03, 0.22, p.eyeLOpen);
     } else if (part.role === 'eye_r') {
-      layerOpacity *= smoothstep(0.02, 0.22, p.eyeROpen);
+      layerOpacity *= smoothstep(0.03, 0.22, p.eyeROpen);
     }
 
     if (layerOpacity <= 0.004) return 0;
@@ -639,31 +648,50 @@ export class Live2DWebGLRenderer {
         y += localX * tiltSlope;
       } else if (part.role === 'mouth_open') {
         const my = lm.mouth.y;
-        const scaleY = 0.22 + 1.02 * p.mouthOpenY;
-        const scaleX = 0.88 + 0.18 * p.mouthOpenY;
+        const openT = smoothstep(0.1, 1.0, p.mouthOpenY);
+        const scaleY = 0.48 + 0.68 * openT;
+        const scaleX = 0.92 + 0.14 * openT;
         x = lm.mouth.x + (x - lm.mouth.x) * scaleX;
         y = my + (y - my) * scaleY;
       } else if (part.role === 'mouth') {
-        y += p.mouthOpenY * 0.005 * headScale;
+        y += p.mouthOpenY * 0.002 * headScale;
       }
 
-      // 2) Hair spring-damper pendulum bend (quadratic bend below pivot root)
-      if (part.physicsWeight > 0.01 && Math.abs(hairAngle) > 0.0001) {
+      // 2) Hair, Skirt & Accessory spring-damper pendulum bend (with cloth hem wind flutter!)
+      if (part.physicsWeight > 0.01 && (Math.abs(hairAngle) > 0.0001 || (isSkirt && p.wind > 0.04))) {
         const dyRoot = Math.max(0, y - part.pivot.y);
-        const span = Math.max(0.24, 0.85 - part.pivot.y);
-        const tLen = Math.min(1.25, dyRoot / span);
+        const span = Math.max(0.22, (isSkirt ? 0.94 : 0.85) - part.pivot.y);
+        const tLen = Math.min(1.28, dyRoot / span);
         const bend = tLen * tLen;
-        const swayScale = 0.45 + 0.55 * headScale;
-        const windRipple =
-          p.wind > 0.05
-            ? Math.sin(phys.windPhase * 1.9 + y * 9.0 + (part.role === 'twin_tail_r' ? 1.1 : 0)) *
-              0.0045 *
-              p.wind *
-              bend *
-              swayScale
-            : 0;
-        x += (hairAngle * 0.095 * bend * swayScale + windRipple) * part.physicsWeight;
-        y -= Math.abs(hairAngle) * 0.016 * bend * swayScale * part.physicsWeight;
+
+        if (isSkirt) {
+          // Cloth-like multi-frequency hem wave + outward flare under wind & bounce
+          const sideDist = x - part.pivot.x;
+          const phaseOff = part.role === 'skirt_back' ? 1.4 : 0.0;
+          const hemWaveX =
+            Math.sin(phys.windPhase * 2.1 + x * 11.0 + y * 5.0 + phaseOff) *
+            (0.0045 + 0.009 * p.wind) *
+            bend;
+          const hemWaveY =
+            Math.cos(phys.windPhase * 2.4 + x * 9.5 + phaseOff) *
+            (0.0022 + 0.0045 * p.wind) *
+            bend;
+          const flare = (Math.abs(hairAngle) * 0.045 + Math.max(0, -phys.bounce.velY) * 0.025) * bend;
+          x += (hairAngle * 0.072 * bend + hemWaveX + sideDist * flare) * part.physicsWeight;
+          y += (-Math.abs(hairAngle) * 0.014 * bend + hemWaveY) * part.physicsWeight;
+        } else {
+          const swayScale = 0.45 + 0.55 * headScale;
+          const windRipple =
+            p.wind > 0.05
+              ? Math.sin(phys.windPhase * 1.9 + y * 9.0 + (part.role === 'twin_tail_r' ? 1.1 : 0)) *
+                0.0045 *
+                p.wind *
+                bend *
+                swayScale
+              : 0;
+          x += (hairAngle * 0.095 * bend * swayScale + windRipple) * part.physicsWeight;
+          y -= Math.abs(hairAngle) * 0.016 * bend * swayScale * part.physicsWeight;
+        }
       }
 
       // 3) 2.5D Head Perspective Warp + Head Roll around headPivot (head-size proportional!)
