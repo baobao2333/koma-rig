@@ -226,8 +226,12 @@ async function readImage(payload: ImagePayload, signal: AbortSignal): Promise<st
   const content = message?.content;
   const item = payload.data?.[0] ?? message?.images?.[0] ??
     (Array.isArray(content) ? content.find((part) => part.type === 'image_url') : undefined);
-  const url = item?.url || item?.image_url?.url;
-  const data = url?.startsWith('data:') ? IMAGE_DATA_URL.exec(url) : null;
+  let url = item?.url || item?.image_url?.url;
+  if (!url && !item?.b64_json && typeof content === 'string') {
+    const match = /!\[[^\]\r\n]*\]\(\s*(https?:\/\/[^\s)]+)\s*\)|(data:image\/(?:png|jpeg|webp);base64,[a-z\d+/]+={0,2})/i.exec(content);
+    url = match?.[1] ?? match?.[2];
+  }
+  const data = url ? IMAGE_DATA_URL.exec(url) : null;
   const base64 = item?.b64_json || data?.[2];
   if (base64) {
     const bytes = binaryBytes(atob(base64));

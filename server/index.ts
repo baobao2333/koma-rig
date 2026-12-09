@@ -136,14 +136,7 @@ function sendImageGenError(res: express.Response, err: unknown, fallback: string
 
 export function createApp() {
   const app = express();
-  app.use((req, res, next) => {
-    if (!browserOriginAllowed(req)) {
-      res.status(403).json({ error: '本机 API 默认仅允许来自回环地址的非跨站浏览器请求。' });
-      return;
-    }
-    next();
-  });
-  app.use(cors({ origin: true }));
+  app.use(cors<express.Request>((req, cb) => cb(null, { origin: browserOriginAllowed(req) })));
   app.use(express.json({ limit: '40mb' }));
 
   app.get('/api/health', async (req, res) => {

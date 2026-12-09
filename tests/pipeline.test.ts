@@ -367,6 +367,33 @@ test('HTTP imagegen dialects, PNG validation, cancellation and no double-billing
   });
 });
 
+test('HTTP chat reads inline data URLs and Markdown image links from string content', async (t) => {
+  const upstream = await makeUpstream(t, (call, res) => {
+    if (call.path === '/portrait.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' }).end(RGBA);
+      return;
+    }
+    const messages = {
+      inline: { content: `生成结果： ${IMAGE}\n已完成。` },
+      markdownData: { content: `![立绘](${IMAGE})` },
+      markdownUrl: { content: `![立绘](http://${call.headers.host}/portrait.png)` },
+      opaque: { content: `![立绘](${SOURCE})` },
+      structured: { images: [{ image_url: { url: IMAGE } }], content: `![立绘](${SOURCE})` },
+    };
+    const variant = call.path.split('/')[2] as keyof typeof messages;
+    sendJson(res, { choices: [{ message: messages[variant] }] });
+  });
+  const generate = (variant: string) => generateCharacterViaHttp({
+    baseUrl: `${upstream.url}/openrouter.ai/${variant}`, apiKey: 'imagegen-test-key', model: 'chat-image-fixture',
+  }, { prompt: 'portrait' });
+
+  for (const variant of ['inline', 'markdownData', 'markdownUrl', 'structured']) {
+    assert.equal((await generate(variant)).imageUrl, IMAGE, variant);
+  }
+  await assert.rejects(generate('opaque'), /没有 Alpha 透明通道/);
+  assert.deepEqual(upstream.calls.filter((c) => c.method === 'GET').map((c) => c.path), ['/portrait.png']);
+});
+
 function nanoStub(call: UpstreamCall, res: ServerResponse) {
   if (call.path.endsWith('/chat/completions')) {
     const { model } = JSON.parse(call.body.toString());
@@ -450,7 +477,8 @@ test('Express routes strictly separate codex-imagegen and Nano Banana 3', async 
       { Origin: 'http://localhost:5173', 'Sec-Fetch-Site': 'cross-site' },
     ]) {
       const options = await preflight(headers);
-      assert.equal(options.status, 403);
+      assert.equal(options.status, 200);
+      assert.equal(options.headers.get('allow'), 'POST');
       assert.equal(options.headers.get('access-control-allow-origin'), null);
       const response = await post('generate-character', { prompt: 'blocked browser' }, headers);
       assert.equal(response.status, 403);
@@ -491,6 +519,45 @@ test('Express routes strictly separate codex-imagegen and Nano Banana 3', async 
     assert.equal((await (await post('test-connection', { target: 'imagegen' }, imageHeaders)).json()).ok, true);
     assert.deepEqual(imageHttp.calls.map((c) => c.path), ['/images/generations', '/images/edits', '/models']);
     assert.equal(nb.calls.length, 0);
+  });
+
+  await t.test('non-loopback same-origin requests can generate over HTTP and post-process, but cannot use CLI', async (t) => {
+    const lanAddress = '192.168.1.25';
+    const lanApp = createApp();
+    const lanUrl = await listen(t, createServer((req, res) => {
+      // Simulate a LAN client while keeping the test independent of network interfaces.
+      Object.defineProperty(req.socket, 'remoteAddress', { value: lanAddress });
+      lanApp(req, res);
+    }));
+    const origin = lanUrl.replace('127.0.0.1', lanAddress);
+    const lanPost = (route: string, body: object, headers: Record<string, string> = {}) => fetch(`${lanUrl}/api/${route}`, {
+      method: 'POST', body: JSON.stringify(body), headers: {
+        Host: new URL(origin).host, Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', ...headers,
+      },
+    });
+    const imageStart = imageHttp.calls.length;
+    const nbStart = nb.calls.length;
+    const cliStart = (await fake.calls()).length;
+
+    const generated = await lanPost('generate-character', { prompt: 'LAN portrait' }, imageHeaders);
+    assert.equal(generated.status, 200);
+    assert.equal(generated.headers.get('access-control-allow-origin'), null);
+    assert.equal((await generated.json()).imageUrl, IMAGE);
+    const detected = await lanPost('detect-landmarks', { imageUrl: SOURCE }, postHeaders);
+    assert.equal(detected.status, 200);
+    assert.equal(detected.headers.get('access-control-allow-origin'), null);
+    assert.equal((await detected.json()).landmarks.leftEye.x, 0.42);
+    const cli = await lanPost('generate-character', { prompt: 'LAN CLI' }, { 'x-imagegen-mode': 'codex-cli' });
+    assert.equal(cli.status, 403);
+    assert.match((await cli.json()).error, /回环/);
+    const cliWithoutOrigin = await fetch(`${lanUrl}/api/test-connection`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'imagegen' }),
+    });
+    assert.equal(cliWithoutOrigin.status, 403);
+    assert.match((await cliWithoutOrigin.json()).error, /回环/);
+    assert.deepEqual(imageHttp.calls.slice(imageStart).map((c) => c.path), ['/images/generations']);
+    assert.deepEqual(nb.calls.slice(nbStart).map((c) => c.path), ['/chat/completions']);
+    assert.equal((await fake.calls()).length, cliStart);
   });
 
   await t.test('Step 0 cuts out via imagegen and post-processing consumes the cleaned source', async () => {
