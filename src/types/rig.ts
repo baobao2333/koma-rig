@@ -156,3 +156,31 @@ export interface MocapFrame {
   source: 'webcam' | 'vmc' | 'custom';
   params: Partial<RigParams>;
 }
+
+export type HistorySourceType = 'created' | 'imported' | 'preset';
+
+export interface HistoryRecordMeta {
+  id: string;
+  name: string;
+  thumbnailUrl: string;
+  width: number;
+  height: number;
+  partCount: number;
+  createdWith: AvatarModel['createdWith'];
+  createdAt: number;
+  updatedAt: number;
+  modelNote?: string;
+  sizeBytes: number;
+  sourceType: HistorySourceType;
+}
+
+export interface UploadDraftRecord {
+  id: string;
+  name: string;
+  imageUrl: string;
+  thumbnailUrl: string;
+  width: number;
+  height: number;
+  createdAt: number;
+  sizeBytes: number;
+}

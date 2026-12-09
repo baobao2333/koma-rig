@@ -16,7 +16,7 @@ import {
   Copy,
   Square,
 } from 'lucide-react';
-import type { AvatarLandmarks, AvatarModel, RigPart } from '../types/rig';
+import type { AvatarLandmarks, AvatarModel, RigPart, UploadDraftRecord } from '../types/rig';
 import { CHARACTER_PROMPT_PRESETS } from '../engine/presets';
 import {
   decomposeCharacterStreamApi,
@@ -27,9 +27,14 @@ import { localSmartDecompose } from '../engine/localDecomposer';
 interface CreatorModalProps {
   open: boolean;
   hasApiKey: boolean;
+  uploadDrafts?: UploadDraftRecord[];
+  initialDraft?: UploadDraftRecord | null;
   onClose: () => void;
   onOpenSettings: () => void;
   onModelReady: (model: AvatarModel) => void;
+  onModelCreated?: (model: AvatarModel) => void;
+  onDraftSaved?: (draft: { imageUrl: string; name: string; width: number; height: number }) => void;
+  onImportBundleFile?: (file: File) => Promise<void>;
 }
 
 type InputTab = 'upload' | 'generate';
@@ -38,9 +43,14 @@ type EngineMode = 'native-layered' | 'full-parts' | 'local-smart';
 export const CreatorModal: React.FC<CreatorModalProps> = ({
   open,
   hasApiKey,
+  uploadDrafts = [],
+  initialDraft = null,
   onClose,
   onOpenSettings,
   onModelReady,
+  onModelCreated,
+  onDraftSaved,
+  onImportBundleFile,
 }) => {
   const [tab, setTab] = useState<InputTab>('upload');
   const [prompt, setPrompt] = useState(CHARACTER_PROMPT_PRESETS[0].prompt);
@@ -77,36 +87,62 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const [copiedError, setCopiedError] = useState(false);
 
-  const inspectImageMeta = useCallback((url: string) => {
-    const img = new Image();
-    img.onload = () => {
-      const w = img.naturalWidth || 864;
-      const h = img.naturalHeight || 1152;
-      setSourceDims({ w, h });
-      // Detect whether corners are already transparent so `removeBgFirst` defaults smartly
-      try {
-        const c = document.createElement('canvas');
-        c.width = 16;
-        c.height = 16;
-        const ctx = c.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, 16, 16);
-          const d = ctx.getImageData(0, 0, 16, 16).data;
-          const corners = [0, 15, 15 * 16, 15 * 16 + 15];
-          const transparentCorners = corners.filter((i) => d[i * 4 + 3] < 40).length;
-          setRemoveBgFirst(transparentCorners < 3);
+  const inspectImageMeta = useCallback(
+    (url: string, onLoaded?: (dims: { w: number; h: number }) => void) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth || 864;
+        const h = img.naturalHeight || 1152;
+        setSourceDims({ w, h });
+        onLoaded?.({ w, h });
+        // Detect whether corners are already transparent so `removeBgFirst` defaults smartly
+        try {
+          const c = document.createElement('canvas');
+          c.width = 16;
+          c.height = 16;
+          const ctx = c.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, 16, 16);
+            const d = ctx.getImageData(0, 0, 16, 16).data;
+            const corners = [0, 15, 15 * 16, 15 * 16 + 15];
+            const transparentCorners = corners.filter((i) => d[i * 4 + 3] < 40).length;
+            setRemoveBgFirst(transparentCorners < 3);
+          }
+        } catch {
+          // ignore canvas taint errors
         }
-      } catch {
-        // ignore canvas taint errors
-      }
-    };
-    img.src = url;
-  }, []);
+      };
+      img.src = url;
+    },
+    []
+  );
+
+  // Hydrate selected draft when opened from HistoryDrawer
+  useEffect(() => {
+    if (open && initialDraft) {
+      setTab('upload');
+      setSourceImageUrl(initialDraft.imageUrl);
+      setSourceDims({ w: initialDraft.width, h: initialDraft.height });
+      setCharacterName(initialDraft.name);
+      setCompletedModel(null);
+      setStreamedParts([]);
+      setProgress(null);
+      setErrorMsg(null);
+      inspectImageMeta(initialDraft.imageUrl);
+    }
+  }, [open, initialDraft, inspectImageMeta]);
 
   const handleFile = useCallback(
     (file: File, fallbackName?: string) => {
+      const lower = file.name.toLowerCase();
+      if ((lower.endsWith('.zip') || lower.endsWith('.json')) && onImportBundleFile) {
+        onImportBundleFile(file).then(() => onClose()).catch((err: any) => {
+          setErrorMsg(err?.message || '导入资产包失败');
+        });
+        return;
+      }
       if (!file.type.startsWith('image/')) {
-        setErrorMsg('请上传 PNG、JPG 或 WebP 格式的人物插画图片。');
+        setErrorMsg('请上传 PNG、JPG、WebP 人物插画，或拖入 KomaRig .zip 资产包。');
         return;
       }
       if (file.size > 15 * 1024 * 1024) {
@@ -116,18 +152,25 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
       setErrorMsg(null);
       setCompletedModel(null);
       setStreamedParts([]);
+      const resolvedName =
+        (file.name ? file.name.replace(/\.[^.]+$/, '') : '') || fallbackName || '剪贴板立绘';
       const reader = new FileReader();
       reader.onload = () => {
         const dataUrl = String(reader.result);
         setSourceImageUrl(dataUrl);
-        inspectImageMeta(dataUrl);
-        setCharacterName((curr) =>
-          curr || (file.name ? file.name.replace(/\.[^.]+$/, '') : fallbackName || '剪贴板立绘')
-        );
+        setCharacterName((curr) => curr || resolvedName);
+        inspectImageMeta(dataUrl, (dims) => {
+          onDraftSaved?.({
+            imageUrl: dataUrl,
+            name: resolvedName,
+            width: dims.w,
+            height: dims.h,
+          });
+        });
       };
       reader.readAsDataURL(file);
     },
-    [inspectImageMeta]
+    [inspectImageMeta, onClose, onDraftSaved, onImportBundleFile]
   );
 
   // Support Ctrl+V / Cmd+V image paste anywhere while CreatorModal is open
@@ -180,11 +223,19 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
         aspectRatio,
         imageSize,
       });
+      const resolvedName = characterName.trim() || 'NanoBanana3 角色';
       setSourceImageUrl(res.imageUrl);
-      inspectImageMeta(res.imageUrl);
       if (!characterName) {
-        setCharacterName('NanoBanana3 角色');
+        setCharacterName(resolvedName);
       }
+      inspectImageMeta(res.imageUrl, (dims) => {
+        onDraftSaved?.({
+          imageUrl: res.imageUrl,
+          name: resolvedName,
+          width: dims.w,
+          height: dims.h,
+        });
+      });
     } catch (err: any) {
       setErrorMsg(err?.message || '生成失败');
     } finally {
@@ -213,6 +264,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
         setStreamedParts(model.parts);
         setProgress({ step: 3, total: 3, message: `本地智能拆件完成！共生成 ${model.parts.length} 个可动图层。` });
         setCompletedModel(model);
+        onModelCreated?.(model);
         return;
       }
 
@@ -267,6 +319,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
       };
       setStreamedParts(result.parts);
       setCompletedModel(newModel);
+      onModelCreated?.(newModel);
     } catch (err: any) {
       if (err?.name === 'AbortError') {
         setProgress(null);
@@ -379,10 +432,11 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept="image/png,image/jpeg,image/webp,.zip,.json"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = '';
                       if (f) handleFile(f);
                     }}
                   />
@@ -393,7 +447,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                     拖拽人物立绘到这里、点击选择，或直接粘贴图片
                   </p>
                   <p className="text-xs text-[#7A746C] mt-1 flex items-center justify-center gap-1.5 flex-wrap">
-                    <span>支持 PNG / JPG / WebP，剪贴板截图可直接按</span>
+                    <span>支持 PNG / JPG / WebP（也支持拖入 `.zip` 资产包），截图可按</span>
                     <kbd className="inline-flex items-center gap-1 rounded border border-[#D7D1C5] bg-[#F5F2EB] px-1.5 py-0.5 font-mono-num text-[10.5px] font-semibold text-[#2A2825]">
                       <ClipboardPaste className="w-3 h-3 text-[#254EDB]" />
                       Ctrl+V / ⌘V
@@ -478,6 +532,56 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                         </>
                       )}
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {tab === 'upload' && uploadDrafts.length > 0 && (
+                <div className="mt-2.5 rounded-xl border border-[#E5E0D6] bg-white px-3 py-2">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-semibold text-[#5D5851]">
+                      最近上传的立绘（刷新自动保留）
+                    </span>
+                    <span className="text-[10px] text-[#8C867D] font-mono-num">
+                      {uploadDrafts.length} 张 · 点击快速载入
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 overflow-x-auto atelier-scroll pb-0.5">
+                    {uploadDrafts.map((draft) => {
+                      const isSelected = sourceImageUrl === draft.imageUrl;
+                      return (
+                        <button
+                          key={draft.id}
+                          type="button"
+                          onClick={() => {
+                            setSourceImageUrl(draft.imageUrl);
+                            setSourceDims({ w: draft.width, h: draft.height });
+                            setCharacterName(draft.name);
+                            setCompletedModel(null);
+                            setStreamedParts([]);
+                            setErrorMsg(null);
+                            inspectImageMeta(draft.imageUrl);
+                          }}
+                          title={`${draft.name} (${draft.width}×${draft.height})`}
+                          className={`group shrink-0 w-[66px] rounded-lg border p-1 text-left transition cursor-pointer ${
+                            isSelected
+                              ? 'border-[#254EDB] bg-[#EEF2FD]'
+                              : 'border-[#E5E0D6] bg-[#FAF8F4] hover:border-[#254EDB]/50'
+                          }`}
+                        >
+                          <div className="w-full h-12 rounded checker-thumb-light flex items-center justify-center overflow-hidden">
+                            <img
+                              src={draft.thumbnailUrl}
+                              alt={draft.name}
+                              className="w-full h-full object-contain"
+                            />
+                          </div>
+                          <div className="mt-1 text-[10px] text-[#3B3834] truncate">
+                            {draft.name}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}

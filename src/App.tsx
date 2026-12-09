@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   Download,
+  Upload,
+  History,
   KeyRound,
   Crosshair,
   Video,
@@ -18,10 +20,12 @@ import type {
   AvatarLandmarks,
   AvatarModel,
   ExpressionId,
+  HistoryRecordMeta,
   MotionId,
   RigParams,
   RigPart,
   StageBackground,
+  UploadDraftRecord,
   ViewerSettings,
 } from './types/rig';
 import {
@@ -35,13 +39,32 @@ import { PartsLayerRail } from './components/PartsLayerRail';
 import { ParamSidebar } from './components/ParamSidebar';
 import { CreatorModal } from './components/CreatorModal';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
+import { HistoryDrawer } from './components/HistoryDrawer';
 import {
   type ApiProviderMode,
   PROVIDER_DEFAULTS,
   checkApiHealth,
   regeneratePartApi,
 } from './services/api';
-import { exportRigBundleZip } from './utils/exporter';
+import {
+  exportRigBundleZip,
+  exportHistoryBackupZip,
+  importRigFromFile,
+} from './utils/rigArchive';
+import {
+  clearAllHistory,
+  deleteHistoryModel,
+  deleteUploadDraft,
+  getActiveModelId,
+  listHistoryMeta,
+  listUploadDrafts,
+  loadAllHistoryModels,
+  loadHistoryModel,
+  renameHistoryModel,
+  saveHistoryModel,
+  saveUploadDraft,
+  setActiveModelId,
+} from './services/historyStorage';
 
 const STAGE_SWATCHES: Array<{ id: StageBackground; label: string; color: string; ring: string }> = [
   { id: 'paper', label: '画纸', color: '#F3F0E8', ring: '#CFC8BC' },
@@ -72,18 +95,80 @@ export default function App() {
 
   const [creatorOpen, setCreatorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRecords, setHistoryRecords] = useState<HistoryRecordMeta[]>([]);
+  const [uploadDrafts, setUploadDrafts] = useState<UploadDraftRecord[]>([]);
+  const [selectedDraftForCreator, setSelectedDraftForCreator] = useState<UploadDraftRecord | null>(null);
+  const [loadingRecordId, setLoadingRecordId] = useState<string | null>(null);
+  const [exportingRecordId, setExportingRecordId] = useState<string | null>(null);
   const [hasServerKey, setHasServerKey] = useState(false);
   const [hasApiKey, setHasApiKey] = useState(false);
   const [activeProvider, setActiveProvider] = useState<ApiProviderMode>('relay');
   const [isExporting, setIsExporting] = useState(false);
+  const [isExportingAll, setIsExportingAll] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 3200);
+    }, 3400);
   }, []);
+
+  const refreshHistoryLists = useCallback(async () => {
+    const [records, drafts] = await Promise.all([listHistoryMeta(), listUploadDrafts()]);
+    setHistoryRecords(records);
+    setUploadDrafts(drafts);
+    return records;
+  }, []);
+
+  // Restore saved history & last active avatar on page load / refresh
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const records = await refreshHistoryLists();
+      if (cancelled) return;
+      const savedActiveId = getActiveModelId();
+      if (savedActiveId && savedActiveId !== SAKURA_PRESET_MODEL.id) {
+        const loaded = await loadHistoryModel(savedActiveId);
+        if (cancelled) return;
+        if (loaded) {
+          setModel(loaded);
+          showToast(`已自动恢复上次角色「${loaded.name}」`);
+        } else if (records.length > 0) {
+          setActiveModelId(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [refreshHistoryLists, showToast]);
+
+  const schedulePersistModelEdit = useCallback(
+    (updatedModel: AvatarModel) => {
+      if (updatedModel.id === SAKURA_PRESET_MODEL.id) return;
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+      autoSaveTimerRef.current = window.setTimeout(async () => {
+        try {
+          await saveHistoryModel(updatedModel);
+          await refreshHistoryLists();
+        } catch {
+          // ignore background auto-save failure
+        }
+      }, 450);
+    },
+    [refreshHistoryLists]
+  );
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -137,34 +222,55 @@ export default function App() {
     []
   );
 
-  const handleTogglePartVisible = useCallback((partId: string) => {
-    setModel((m) => ({
-      ...m,
-      parts: m.parts.map((p) => (p.id === partId ? { ...p, visible: !p.visible } : p)),
-    }));
-  }, []);
+  const handleTogglePartVisible = useCallback(
+    (partId: string) => {
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          parts: m.parts.map((p) => (p.id === partId ? { ...p, visible: !p.visible } : p)),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
 
-  const handleMovePartZ = useCallback((partId: string, dir: 'up' | 'down') => {
-    setModel((m) => ({
-      ...m,
-      parts: m.parts.map((p) =>
-        p.id === partId ? { ...p, zIndex: Math.max(1, p.zIndex + (dir === 'up' ? 3 : -3)) } : p
-      ),
-    }));
-  }, []);
+  const handleMovePartZ = useCallback(
+    (partId: string, dir: 'up' | 'down') => {
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          parts: m.parts.map((p) =>
+            p.id === partId ? { ...p, zIndex: Math.max(1, p.zIndex + (dir === 'up' ? 3 : -3)) } : p
+          ),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
 
-  const handleLandmarksChange = useCallback((nextLandmarks: AvatarLandmarks) => {
-    setModel((m) => ({
-      ...m,
-      landmarks: nextLandmarks,
-      parts: m.parts.map((p) => {
-        if (p.role === 'twin_tail_l') return { ...p, pivot: nextLandmarks.hairRootL };
-        if (p.role === 'twin_tail_r') return { ...p, pivot: nextLandmarks.hairRootR };
-        if (p.role === 'head_base' || p.role === 'body') return { ...p, pivot: nextLandmarks.headPivot };
-        return p;
-      }),
-    }));
-  }, []);
+  const handleLandmarksChange = useCallback(
+    (nextLandmarks: AvatarLandmarks) => {
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          landmarks: nextLandmarks,
+          parts: m.parts.map((p) => {
+            if (p.role === 'twin_tail_l') return { ...p, pivot: nextLandmarks.hairRootL };
+            if (p.role === 'twin_tail_r') return { ...p, pivot: nextLandmarks.hairRootR };
+            if (p.role === 'head_base' || p.role === 'body') return { ...p, pivot: nextLandmarks.headPivot };
+            return p;
+          }),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
 
   const handleRegeneratePart = useCallback(
     async (part: RigPart) => {
@@ -175,26 +281,39 @@ export default function App() {
           role: part.role,
           landmarks: model.landmarks,
         });
-        setModel((m) => ({
-          ...m,
-          parts: m.parts.map((p) =>
-            p.id === part.id ? { ...p, imageUrl: res.part.imageUrl, source: 'nano-banana-3' } : p
-          ),
-        }));
+        setModel((m) => {
+          const next: AvatarModel = {
+            ...m,
+            parts: m.parts.map((p) =>
+              p.id === part.id ? { ...p, imageUrl: res.part.imageUrl, source: 'nano-banana-3' } : p
+            ),
+          };
+          schedulePersistModelEdit(next);
+          return next;
+        });
         showToast(`「${part.name}」重绘并热更新完成`);
       } catch (err: any) {
         showToast(err?.message || '重绘部件失败');
       }
     },
-    [model.sourceImageUrl, model.landmarks, showToast]
+    [model.sourceImageUrl, model.landmarks, schedulePersistModelEdit, showToast]
   );
+
+  const applyModelToStage = useCallback((nextModel: AvatarModel) => {
+    setModel(nextModel);
+    setActiveExpression('normal');
+    setActiveMotion(null);
+    setParams({ ...DEFAULT_RIG_PARAMS });
+    setResetCameraTrigger((n) => n + 1);
+    setActiveModelId(nextModel.id);
+  }, []);
 
   const handleExportZip = useCallback(async () => {
     if (isExporting) return;
     setIsExporting(true);
     try {
       await exportRigBundleZip(model);
-      showToast('已导出透明 PNG 部件包与 rig.model.json');
+      showToast(`已导出「${model.name}」部件资产包 (.zip)`);
     } catch {
       showToast('导出失败，请重试');
     } finally {
@@ -202,16 +321,228 @@ export default function App() {
     }
   }, [isExporting, model, showToast]);
 
-  const handleModelReady = useCallback(
-    (newModel: AvatarModel) => {
-      setModel(newModel);
-      setActiveExpression('normal');
-      setActiveMotion(null);
-      setParams({ ...DEFAULT_RIG_PARAMS });
-      setResetCameraTrigger((n) => n + 1);
-      showToast(`已载入「${newModel.name}」（${newModel.parts.length} 个 Live2D 部件）`);
+  const handleExportHistoryRecord = useCallback(
+    async (id: string) => {
+      if (exportingRecordId) return;
+      setExportingRecordId(id);
+      try {
+        const target = id === model.id ? model : await loadHistoryModel(id);
+        if (!target) {
+          showToast('未找到该历史角色的数据');
+          return;
+        }
+        await exportRigBundleZip(target);
+        showToast(`已导出「${target.name}」资产包 (.zip)`);
+      } catch {
+        showToast('导出历史角色失败，请重试');
+      } finally {
+        setExportingRecordId(null);
+      }
     },
-    [showToast]
+    [exportingRecordId, model, showToast]
+  );
+
+  const handleExportAllHistory = useCallback(async () => {
+    if (isExportingAll) return;
+    setIsExportingAll(true);
+    try {
+      const allModels = await loadAllHistoryModels();
+      if (allModels.length === 0) {
+        showToast('当前没有可导出的历史角色记录');
+        return;
+      }
+      await exportHistoryBackupZip(allModels);
+      showToast(`已打包导出全部 ${allModels.length} 个历史角色备份 (.zip)`);
+    } catch (err: any) {
+      showToast(err?.message || '批量导出失败，请重试');
+    } finally {
+      setIsExportingAll(false);
+    }
+  }, [isExportingAll, showToast]);
+
+  const handleImportFile = useCallback(
+    async (file: File) => {
+      if (isImporting) return;
+      setIsImporting(true);
+      try {
+        const existingRecords = await listHistoryMeta();
+        const existingIds = new Set(existingRecords.map((r) => r.id));
+        const result = await importRigFromFile(file);
+
+        if (result.kind === 'single') {
+          const imported = existingIds.has(result.model.id)
+            ? {
+                ...result.model,
+                id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              }
+            : result.model;
+
+          await saveHistoryModel(imported, 'imported');
+          await refreshHistoryLists();
+          applyModelToStage(imported);
+          setHistoryOpen(false);
+          showToast(`已导入并保存「${imported.name}」（${imported.parts.length} 个部件）`);
+          return;
+        }
+
+        const savedModels: AvatarModel[] = [];
+        for (const item of result.models) {
+          const toSave = existingIds.has(item.id)
+            ? { ...item, id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` }
+            : item;
+          existingIds.add(toSave.id);
+          await saveHistoryModel(toSave, 'imported');
+          savedModels.push(toSave);
+        }
+        await refreshHistoryLists();
+        if (savedModels.length > 0) {
+          applyModelToStage(savedModels[0]);
+          setHistoryOpen(false);
+          showToast(
+            `已批量导入 ${savedModels.length} 个历史角色，当前载入「${savedModels[0].name}」`
+          );
+        }
+      } catch (err: any) {
+        showToast(err?.message || '导入失败，请确认文件为 KomaRig .zip 资产包');
+      } finally {
+        setIsImporting(false);
+      }
+    },
+    [applyModelToStage, isImporting, refreshHistoryLists, showToast]
+  );
+
+  const handleModelCreated = useCallback(
+    async (newModel: AvatarModel) => {
+      try {
+        await saveHistoryModel(newModel, 'created');
+        await refreshHistoryLists();
+      } catch {
+        // ignore storage quota failure while keeping model usable in memory
+      }
+    },
+    [refreshHistoryLists]
+  );
+
+  const handleModelReady = useCallback(
+    async (newModel: AvatarModel) => {
+      applyModelToStage(newModel);
+      try {
+        await saveHistoryModel(newModel, 'created');
+        await refreshHistoryLists();
+      } catch {
+        // ignore storage failure
+      }
+      showToast(`已载入并自动保存「${newModel.name}」（${newModel.parts.length} 个 Live2D 部件）`);
+    },
+    [applyModelToStage, refreshHistoryLists, showToast]
+  );
+
+  const handleSelectHistoryRecord = useCallback(
+    async (id: string) => {
+      if (id === model.id) {
+        setHistoryOpen(false);
+        return;
+      }
+      setLoadingRecordId(id);
+      try {
+        const loaded = await loadHistoryModel(id);
+        if (!loaded) {
+          showToast('该历史记录数据已失效');
+          await refreshHistoryLists();
+          return;
+        }
+        applyModelToStage(loaded);
+        setHistoryOpen(false);
+        showToast(`已切换到「${loaded.name}」`);
+      } catch {
+        showToast('读取历史角色失败');
+      } finally {
+        setLoadingRecordId(null);
+      }
+    },
+    [applyModelToStage, model.id, refreshHistoryLists, showToast]
+  );
+
+  const handleSelectPreset = useCallback(() => {
+    applyModelToStage(SAKURA_PRESET_MODEL);
+    setHistoryOpen(false);
+    showToast(`已切换到内置示例「${SAKURA_PRESET_MODEL.name}」`);
+  }, [applyModelToStage, showToast]);
+
+  const handleRenameHistoryRecord = useCallback(
+    async (id: string, nextName: string) => {
+      try {
+        await renameHistoryModel(id, nextName);
+        if (model.id === id) {
+          setModel((m) => ({ ...m, name: nextName }));
+        }
+        await refreshHistoryLists();
+        showToast(`已重命名为「${nextName}」`);
+      } catch {
+        showToast('重命名失败');
+      }
+    },
+    [model.id, refreshHistoryLists, showToast]
+  );
+
+  const handleDeleteHistoryRecord = useCallback(
+    async (id: string) => {
+      try {
+        await deleteHistoryModel(id);
+        const remaining = await refreshHistoryLists();
+        if (model.id === id) {
+          if (remaining.length > 0) {
+            const fallback = await loadHistoryModel(remaining[0].id);
+            if (fallback) {
+              applyModelToStage(fallback);
+            } else {
+              applyModelToStage(SAKURA_PRESET_MODEL);
+            }
+          } else {
+            applyModelToStage(SAKURA_PRESET_MODEL);
+          }
+        }
+        showToast('已删除该历史记录');
+      } catch {
+        showToast('删除历史记录失败');
+      }
+    },
+    [applyModelToStage, model.id, refreshHistoryLists, showToast]
+  );
+
+  const handleClearAllHistory = useCallback(async () => {
+    try {
+      await clearAllHistory();
+      await refreshHistoryLists();
+      if (model.id !== SAKURA_PRESET_MODEL.id) {
+        applyModelToStage(SAKURA_PRESET_MODEL);
+      }
+      showToast('已清空所有自定义历史记录');
+    } catch {
+      showToast('清空历史失败');
+    }
+  }, [applyModelToStage, model.id, refreshHistoryLists, showToast]);
+
+  const handleDraftSaved = useCallback(
+    async (draft: { imageUrl: string; name: string; width: number; height: number }) => {
+      await saveUploadDraft(draft);
+      await refreshHistoryLists();
+    },
+    [refreshHistoryLists]
+  );
+
+  const handleUseUploadDraft = useCallback((draft: UploadDraftRecord) => {
+    setHistoryOpen(false);
+    setSelectedDraftForCreator(draft);
+    setCreatorOpen(true);
+  }, []);
+
+  const handleDeleteUploadDraft = useCallback(
+    async (id: string) => {
+      await deleteUploadDraft(id);
+      await refreshHistoryLists();
+    },
+    [refreshHistoryLists]
   );
 
   const stageToggleButtons = [
@@ -301,12 +632,70 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right: Telemetry, Settings, Export & Create CTA */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="hidden xl:flex items-center gap-1.5 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] px-2 py-1 font-mono-num text-[11px] text-[#4C4843]">
+        {/* Right: Telemetry, History, Import/Export, Settings & Create CTA */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="hidden 2xl:flex items-center gap-1.5 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] px-2 py-1 font-mono-num text-[11px] text-[#4C4843]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#1F8A5B]" />
             {fps} FPS
           </div>
+
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".zip,.json,application/zip,application/json"
+            className="hidden"
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) await handleImportFile(f);
+            }}
+          />
+
+          <button
+            onClick={() => setHistoryOpen(true)}
+            title="查看本地历史记录（自动保存，刷新不丢失）"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition cursor-pointer ${
+              historyOpen
+                ? 'border-[#254EDB] bg-[#254EDB]/10 text-[#254EDB]'
+                : 'border-[#E2DDD3] bg-white hover:border-[#254EDB]/40 hover:text-[#254EDB] text-[#2A2825]'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>历史</span>
+            {historyRecords.length > 0 && (
+              <span className="rounded bg-[#254EDB]/12 px-1.5 py-0.2 font-mono-num text-[10px] font-semibold text-[#254EDB]">
+                {historyRecords.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => importInputRef.current?.click()}
+            disabled={isImporting}
+            title="导入 KomaRig 资产包 (.zip) 或历史备份包 (.zip)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#254EDB]/40 hover:text-[#254EDB] px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer disabled:opacity-50"
+          >
+            {isImporting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Upload className="w-3.5 h-3.5" />
+            )}
+            导入
+          </button>
+
+          <button
+            onClick={handleExportZip}
+            disabled={isExporting}
+            title="导出当前角色资产包 (.zip)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#1A1917]/30 px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer disabled:opacity-50"
+          >
+            {isExporting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            导出
+          </button>
 
           <button
             onClick={() => setSettingsOpen(true)}
@@ -321,24 +710,14 @@ export default function App() {
           </button>
 
           <button
-            onClick={handleExportZip}
-            disabled={isExporting}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#1A1917]/30 px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer disabled:opacity-50"
-          >
-            {isExporting ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Download className="w-3.5 h-3.5" />
-            )}
-            导出部件
-          </button>
-
-          <button
-            onClick={() => setCreatorOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#254EDB] hover:bg-[#1D40BC] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-xs transition cursor-pointer"
+            onClick={() => {
+              setSelectedDraftForCreator(null);
+              setCreatorOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#254EDB] hover:bg-[#1D40BC] px-3 py-1.5 text-[12px] font-semibold text-white shadow-xs transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            新建 / 拆解角色
+            新建 / 拆解
           </button>
         </div>
       </header>
@@ -490,9 +869,46 @@ export default function App() {
       <CreatorModal
         open={creatorOpen}
         hasApiKey={hasApiKey}
-        onClose={() => setCreatorOpen(false)}
+        uploadDrafts={uploadDrafts}
+        initialDraft={selectedDraftForCreator}
+        onClose={() => {
+          setCreatorOpen(false);
+          setSelectedDraftForCreator(null);
+        }}
         onOpenSettings={() => setSettingsOpen(true)}
+        onModelCreated={handleModelCreated}
         onModelReady={handleModelReady}
+        onDraftSaved={handleDraftSaved}
+        onImportBundleFile={handleImportFile}
+      />
+
+      {/* HISTORY & IMPORT/EXPORT DRAWER */}
+      <HistoryDrawer
+        open={historyOpen}
+        records={historyRecords}
+        uploadDrafts={uploadDrafts}
+        activeModel={model}
+        isImporting={isImporting}
+        isExporting={isExporting}
+        isExportingAll={isExportingAll}
+        loadingRecordId={loadingRecordId}
+        exportingRecordId={exportingRecordId}
+        onClose={() => setHistoryOpen(false)}
+        onSelectRecord={handleSelectHistoryRecord}
+        onSelectPreset={handleSelectPreset}
+        onRenameRecord={handleRenameHistoryRecord}
+        onDeleteRecord={handleDeleteHistoryRecord}
+        onClearAll={handleClearAllHistory}
+        onExportCurrent={handleExportZip}
+        onExportRecord={handleExportHistoryRecord}
+        onExportAll={handleExportAllHistory}
+        onImportFile={handleImportFile}
+        onUseUploadDraft={handleUseUploadDraft}
+        onDeleteUploadDraft={handleDeleteUploadDraft}
+        onOpenCreator={() => {
+          setSelectedDraftForCreator(null);
+          setCreatorOpen(true);
+        }}
       />
 
       {/* API SETTINGS MODAL */}
