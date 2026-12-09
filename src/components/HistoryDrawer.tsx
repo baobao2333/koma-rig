@@ -159,7 +159,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
             </div>
             <p className="text-sm font-bold text-[#1A1917]">松开即可导入 KomaRig 资产包</p>
             <p className="text-xs text-[#4C4843]">
-              支持单个角色 `_parts.zip` 或批量历史备份 `komarig_history_*.zip`
+              支持单个角色 _parts.zip 或批量历史备份 komarig_history_*.zip
             </p>
           </div>
         )}
@@ -293,7 +293,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                 <History className="w-8 h-8 text-[#C5BEB2] mx-auto mb-2" />
                 <p className="text-xs font-semibold text-[#2A2825]">还没有保存过的自定义角色</p>
                 <p className="text-[11px] text-[#7A746C] mt-1 leading-relaxed">
-                  你上传并拆解的角色、以及导入的 `.zip` 资产包都会自动保存在这里，刷新页面后会自动恢复。
+                  你上传并拆解的角色、以及导入的 .zip 资产包都会自动保存在这里，刷新页面后会自动恢复。
                 </p>
                 <div className="mt-3.5 flex items-center justify-center gap-2">
                   <button
@@ -597,7 +597,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
 
         {/* Footer */}
         <div className="px-4 py-2.5 border-t border-[#E5E0D6] bg-white flex items-center justify-between gap-2 text-[11px] text-[#7A746C] shrink-0">
-          <span className="truncate">支持拖拽 `.zip` 资产包到此面板快速导入</span>
+          <span className="truncate">支持拖拽 .zip 资产包到此面板快速导入</span>
           {records.length > 0 &&
             (confirmClearAll ? (
               <div className="flex items-center gap-1 shrink-0">

@@ -447,7 +447,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                     拖拽人物立绘到这里、点击选择，或直接粘贴图片
                   </p>
                   <p className="text-xs text-[#7A746C] mt-1 flex items-center justify-center gap-1.5 flex-wrap">
-                    <span>支持 PNG / JPG / WebP（也支持拖入 `.zip` 资产包），截图可按</span>
+                    <span>支持 PNG / JPG / WebP（也支持拖入 .zip 资产包），截图可按</span>
                     <kbd className="inline-flex items-center gap-1 rounded border border-[#D7D1C5] bg-[#F5F2EB] px-1.5 py-0.5 font-mono-num text-[10.5px] font-semibold text-[#2A2825]">
                       <ClipboardPaste className="w-3 h-3 text-[#254EDB]" />
                       Ctrl+V / ⌘V
@@ -459,10 +459,10 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSourceImageUrl('/presets/lily/full.png');
-                        setSourceDims({ w: 1024, h: 1024 });
+                        setSourceImageUrl('/presets/gothic/full.png');
+                        setSourceDims({ w: 864, h: 1152 });
                         setRemoveBgFirst(false);
-                        setCharacterName('星花·百合礼服');
+                        setCharacterName('哥特双马尾少女');
                       }}
                       className="rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] hover:border-[#254EDB]/50 hover:text-[#254EDB] px-3 py-1 text-[11px] font-medium text-[#4C4843] transition cursor-pointer"
                     >
