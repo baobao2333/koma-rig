@@ -17,7 +17,8 @@ import {
   mapHttpImageSize, testHttpImageGenConnection,
 } from '../server/codexImageGenHttp.js';
 import { createApp } from '../server/index.js';
-import { type ImageGenProfile, migrateProfilesFromRaw, removeBackgroundApi, testImageGenConnectionApi } from '../src/services/api.js';
+import { type ImageGenProfile, checkApiHealth, getStoredApiProfiles, migrateProfilesFromRaw, removeBackgroundApi, testImageGenConnectionApi } from '../src/services/api.js';
+import { HEAD_ROI_ROLES } from '../src/utils/partRegistration.js';
 import { mapFullLandmarksToRoi, mapRoiLandmarksToFull } from '../src/utils/partRegistration.js';
 import type { AvatarLandmarks } from '../src/types/rig.js';
 import worker, { type WorkerEnv } from '../worker/index.js';
@@ -912,6 +913,7 @@ test('Node and Worker decode removeBackgroundApi cleanly, avoid double cutouts, 
   assert.equal(nodeComplete.stage, 'complete');
   assert.ok(nodeComplete.partRoiBoxes && nodeComplete.partRoiBoxes.part_eye_l);
   assert.deepEqual(nodeComplete.partRoiBoxes.part_eye_l, offCenterRoiBox);
+  assert.deepEqual(nodeComplete.partRoiBoxes.part_front_hair, offCenterRoiBox);
   assert.ok(nb.calls.some((c) => c.path.endsWith('/images/edits') && c.body.toString().includes('layer-decomp-fixture')));
 
   // 3) Worker: layerModel header, removeBackgroundApi contract, zero double-cutout, and early stream cancel safety
@@ -1017,4 +1019,41 @@ test('importRigFromFile deduplicates duplicate part IDs cleanly', async () => {
   const imported = await importRigFromFile(file);
   assert.equal(imported.kind, 'single');
   assert.deepEqual(imported.model.parts.map((p) => p.id), ['part_eye_l', 'part_eye_l_2']);
+});
+
+test('checkApiHealth defers x-api-provider to server defaults until post-processing profile is saved', async (t) => {
+  const storage = new Map<string, string>();
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true, value: { getItem: (key: string) => storage.get(key) ?? null },
+  });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+
+  const seenHeaders: Headers[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init?: RequestInit) => {
+    seenHeaders.push(new Headers(init?.headers));
+    return Response.json({
+      ok: true, provider: 'google', model: 'gemini-nano-banana-3', visionModel: 'gemini-3.8-flash',
+      hasServerKey: true, hasKey: true,
+      imageGen: { mode: 'codex-cli', model: 'codex-imagegen', ready: true, hasServerKey: false, codexCliAvailable: true, codexCliVersion: null, codexAuthPresent: true, reason: null },
+    });
+  });
+
+  await checkApiHealth();
+  assert.equal(seenHeaders[0].get('x-api-provider'), null);
+  assert.equal(getStoredApiProfiles(undefined, 'google').activeProvider, 'google');
+
+  // Saving imageGen-only settings still defers post-processing provider to server
+  storage.set('nano_live2d_api_profiles_v5', JSON.stringify({ imageGen: { mode: 'codex-cli', cliModel: '', http: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'codex-imagegen' } } }));
+  await checkApiHealth();
+  assert.equal(seenHeaders[1].get('x-api-provider'), null);
+
+  // Saving an explicit post-processing provider sends x-api-provider
+  storage.set('nano_live2d_api_profiles_v5', JSON.stringify({ activeProvider: 'relay' }));
+  await checkApiHealth();
+  assert.equal(seenHeaders[2].get('x-api-provider'), 'relay');
+  assert.equal(HEAD_ROI_ROLES.has('front_hair'), true);
 });

@@ -219,8 +219,23 @@ function readStoredProfiles(): RawProfiles {
   }
 }
 
-export function getStoredApiProfiles(defaultMode?: ImageGenMode): StoredApiProfiles {
-  return migrateProfilesFromRaw(readStoredProfiles(), defaultMode);
+export function hasSavedPostProcessProfile(raw: RawProfiles = readStoredProfiles()): boolean {
+  const savedV5 = parseStoredObject<Partial<StoredApiProfiles>>(raw.v5);
+  return Boolean(
+    (savedV5 && (savedV5.activeProvider || savedV5.relay || savedV5.google)) ||
+      raw.v4 ||
+      raw.v3 ||
+      raw.legacyKey
+  );
+}
+
+export function getStoredApiProfiles(defaultMode?: ImageGenMode, defaultProvider?: ApiProviderMode): StoredApiProfiles {
+  const raw = readStoredProfiles();
+  const profiles = migrateProfilesFromRaw(raw, defaultMode);
+  if (!hasSavedPostProcessProfile(raw) && (defaultProvider === 'google' || defaultProvider === 'relay')) {
+    return { ...profiles, activeProvider: defaultProvider };
+  }
+  return profiles;
 }
 
 export function setStoredApiProfiles(profiles: StoredApiProfiles, saveImageGen = true): void {
@@ -257,15 +272,15 @@ export function getStoredApiConfig(): ApiConnectionConfig {
 
 function buildHeaders(override?: ApiConnectionConfig, imageGenOverride?: ImageGenProfile): HeadersInit {
   const raw = readStoredProfiles();
-  const hasSavedPostProcess = Boolean(raw.v5 || raw.v4 || raw.v3 || raw.legacyKey);
+  const hasSavedPostProcess = hasSavedPostProcessProfile(raw);
   const profiles = migrateProfilesFromRaw(raw);
   const cfg = override || getActiveApiConfig(profiles);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'x-api-provider': cfg.provider,
   };
-  if (cfg.apiKey.trim()) headers['x-api-key'] = cfg.apiKey.trim();
   if (override || hasSavedPostProcess) {
+    headers['x-api-provider'] = cfg.provider;
+    if (cfg.apiKey.trim()) headers['x-api-key'] = cfg.apiKey.trim();
     if (cfg.baseUrl.trim()) headers['x-api-base-url'] = cfg.baseUrl.trim();
     if (cfg.layerModel?.trim()) headers['x-layer-model'] = cfg.layerModel.trim();
     if (cfg.imageModel.trim()) headers['x-image-model'] = cfg.imageModel.trim();

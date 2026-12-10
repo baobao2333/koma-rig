@@ -33,6 +33,7 @@ import {
 interface ApiSettingsModalProps {
   open: boolean;
   hasServerKey: boolean;
+  serverProvider?: ApiProviderMode;
   imageGenHealth: ImageGenHealth | null;
   onClose: () => void;
   onKeySaved: () => void;
@@ -53,11 +54,12 @@ const INPUT_CLASS = 'w-full rounded-xl border border-[#DCD6C9] bg-[#FAF8F4] px-3
 export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   open,
   hasServerKey,
+  serverProvider,
   imageGenHealth,
   onClose,
   onKeySaved,
 }) => {
-  const [profiles, setProfiles] = useState<StoredApiProfiles>(() => getStoredApiProfiles());
+  const [profiles, setProfiles] = useState<StoredApiProfiles>(() => getStoredApiProfiles(undefined, serverProvider));
   const [tab, setTab] = useState<SettingsTab>('imagegen');
   const [imageGenChanged, setImageGenChanged] = useState(false);
   const [draftCliHealth, setDraftCliHealth] = useState<ImageGenHealth | null>(null);
@@ -69,11 +71,11 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setProfiles(getStoredApiProfiles());
+      setProfiles(getStoredApiProfiles(imageGenHealth?.mode, serverProvider));
       setImageGenChanged(false);
       setTestResults({});
     }
-  }, [open]);
+  }, [open, imageGenHealth?.mode, serverProvider]);
 
   const savedMode = imageGenHealth?.mode;
   useEffect(() => {

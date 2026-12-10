@@ -3,8 +3,7 @@ import type { AvatarLandmarks, PartRole, RectNorm } from '../types/rig';
 /**
  * Facial & head-local roles that benefit from 1:1 Head ROI extraction on
  * full-body / small-head illustrations so generative models never zoom/recenter them.
- * Note: `front_hair` is intentionally excluded because long cheek locks / bows
- * frequently extend far beyond the head bounding box.
+ * Including `front_hair` prevents small-head full-body bangs from zooming 2-3x.
  */
 export const HEAD_ROI_ROLES: ReadonlySet<PartRole> = new Set<PartRole>([
   'head_base',
@@ -14,6 +13,7 @@ export const HEAD_ROI_ROLES: ReadonlySet<PartRole> = new Set<PartRole>([
   'eyebrows',
   'mouth',
   'mouth_open',
+  'front_hair',
 ]);
 
 export interface HeadRoiCrop {
@@ -117,15 +117,15 @@ export async function buildHeadRoiCrop(
   const headCxPx = landmarks.headCenter.x * fullW;
   const headCyPx = landmarks.headCenter.y * fullH;
 
-  // Generous square covering head, ears, forehead crown, bangs context, and upper neck
-  const minSide = Math.min(fullW, fullH) * 0.24;
-  const maxSide = Math.min(fullW, fullH) * 0.62;
-  const desiredSide = Math.max(faceWpx * 2.6, faceHpx * 1.85, minSide);
+  // Generous square covering head, ears/headgear, forehead crown, bangs, cheek locks, and upper neck
+  const minSide = Math.min(fullW, fullH) * 0.28;
+  const maxSide = Math.min(fullW, fullH) * 0.66;
+  const desiredSide = Math.max(faceWpx * 3.0, faceHpx * 2.2, minSide);
   const sidePx = Math.round(Math.min(maxSide, Math.max(128, desiredSide)));
 
-  // Shift box center very slightly downward toward chin/neck so head + jaw + upper collar all sit comfortably inside
+  // Center square around the head so crown accessories/ahoge above and cheek locks/jaw below stay inside
   let x0 = Math.round(headCxPx - sidePx * 0.5);
-  let y0 = Math.round(headCyPx - sidePx * 0.48);
+  let y0 = Math.round(headCyPx - sidePx * 0.5);
 
   // Nudge inside image horizontally if it doesn't cut off the face, while keeping square shape
   if (x0 < 0 && x0 + sidePx <= fullW) {
@@ -569,10 +569,21 @@ export async function validatePartRegistration(
     return checkBox(
       landmarks.headCenter.x,
       landmarks.headCenter.y,
-      Math.max(rx * 4.2, 0.82),
-      Math.max(ry * 3.8, 0.72),
-      Math.max(0.28, ry * 1.6),
+      Math.min(0.86, Math.max(rx * 4.2, 0.28)),
+      Math.min(0.76, Math.max(ry * 4.2, 0.28)),
+      Math.max(0.16, ry * 1.75),
       '头部前发区'
+    );
+  }
+
+  if (role === 'back_hair') {
+    return checkBox(
+      landmarks.headCenter.x,
+      Math.min(0.7, landmarks.headCenter.y + ry * 1.2),
+      Math.min(0.95, Math.max(rx * 5.8, 0.42)),
+      Math.min(0.95, Math.max(ry * 7.5, 0.55)),
+      Math.max(0.28, ry * 3.0),
+      '后发区域'
     );
   }
 

@@ -1559,6 +1559,7 @@ export default function App() {
       <ApiSettingsModal
         open={settingsOpen}
         hasServerKey={apiHealth?.hasServerKey ?? false}
+        serverProvider={apiHealth?.provider}
         imageGenHealth={imageGenHealth}
         onClose={() => setSettingsOpen(false)}
         onKeySaved={refreshHealth}

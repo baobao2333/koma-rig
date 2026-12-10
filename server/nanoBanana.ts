@@ -1093,7 +1093,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 14,
       meshRows: 18,
       getPivot: (l) => ({ x: l.headCenter.x, y: l.bangsRoot.y }),
-      prompt: `Paint the COMPLETE, 100% SOLID back hair layer (the full curtain of hair hanging behind the head, neck, and torso) as a standalone Live2D asset. CRITICAL SOLID FILL — ZERO HOLLOW HOLE: Do NOT leave a transparent head-shaped, neck-shaped, shoulder-shaped, or body-shaped hole/cutout in the middle! Completely fill the ENTIRE center interior behind where the head, neck, shoulders, and torso stood with continuous, solid, flowing hair strands and deeper inner-hair shadow matching the character's exact hair palette and anime cel-shading. Remove the face, body, outfit, front bangs, and side twin-tails, leaving ONLY one unbroken solid back-hair sheet. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, 100% SOLID back hair layer (the full curtain of hair hanging behind the head, neck, and torso, plus any animal ears such as bunny/cat/fox ears or rear back wings/ribbons attached behind the head or shoulders if present) as a standalone Live2D asset. CRITICAL SOLID FILL — ZERO HOLLOW HOLE: Do NOT leave a transparent head-shaped, neck-shaped, shoulder-shaped, or body-shaped hole/cutout in the middle! Completely fill the ENTIRE center interior behind where the head, neck, shoulders, and torso stood with continuous, solid, flowing hair strands and deeper inner-hair shadow matching the character's exact hair palette and anime cel-shading. Remove the face, body, outfit, front bangs, and side twin-tails, leaving ONLY one unbroken solid back-hair sheet (with animal ears / rear back wings if present). ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     },
     ...(hasTwinTails
       ? [
@@ -1240,7 +1240,7 @@ function getPartSpecs(hasTwinTails: boolean): PartSpec[] {
       meshCols: 16,
       meshRows: 16,
       getPivot: (l) => l.bangsRoot,
-      prompt: `Paint the COMPLETE, SOLID front hair bangs, crown top hair parting, and face-framing side cheek locks (鬓角) as a standalone Live2D front-hair layer. Keep all hair strands solid and continuous (reconstruct any tiny section hidden behind hairpins/accessories if separated, leaving no accidental holes). Remove the face, eyes, mouth, body, outfit, back hair, and rear twin-tails cleanly. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
+      prompt: `Paint the COMPLETE, SOLID front hair bangs, crown top hair parting, hairband/hairpins/ahoge/head ornaments, and face-framing side cheek locks (鬓角) as a standalone Live2D front-hair layer. Keep all hair strands solid and continuous (reconstruct any tiny section hidden behind hairpins/accessories if separated, leaving no accidental holes). Remove the face, eyes, mouth, body, outfit, animal ears, back hair, and rear twin-tails cleanly. ${AMODAL_SOLID_RULE} ${ALIGNMENT_GUARD}`,
     },
   ];
 }
@@ -1253,6 +1253,7 @@ const HEAD_ROI_ROLES = new Set<PartRole>([
   'eyebrows',
   'mouth',
   'mouth_open',
+  'front_hair',
 ]);
 
 /**
@@ -1670,31 +1671,40 @@ export async function decomposeCharacterPipeline(
         message: `正在并行调用 ${layerModelId} 原生多图层拆解（结构大层 + 面部五官 + 表情差分）...`,
       });
 
-      const structureRoles: PartRole[] = hasTwinTails
-        ? ['back_hair', 'twin_tail_l', 'twin_tail_r', 'body', 'front_hair']
-        : ['back_hair', 'body', 'front_hair'];
+      const frontHairInRoi = Boolean(headRoi?.imageUrl);
+      const structureRoles: PartRole[] = [
+        'back_hair',
+        ...(hasTwinTails ? (['twin_tail_l', 'twin_tail_r'] as PartRole[]) : []),
+        'body',
+        ...(!frontHairInRoi ? (['front_hair'] as PartRole[]) : []),
+      ];
 
-      const structureDescriptions: string[] = hasTwinTails
-        ? [
-            'COMPLETE SOLID rear back hair curtain hanging behind the head, neck, and shoulders — fill the entire center behind the head and body with continuous solid hair strands and inner shadow (ZERO hollow cutout hole; exclude side twin-tails, body, face, and front bangs).',
-            'LEFT-SIDE twin-tail / long side hair bundle and its left hair tie/ribbon ONLY (on the left half of the image), solidly reconstructing strands hidden behind shoulders or arms.',
-            'RIGHT-SIDE twin-tail / long side hair bundle and its right hair tie/ribbon ONLY (on the right half of the image), solidly reconstructing strands hidden behind shoulders or arms.',
-            'COMPLETE SOLID body & outfit with an ELONGATED LIVE2D NECK PLUG: extend the neck cylinder substantially upward by ~50% well past the original chin height into the hidden lower-face region (smooth rounded dome skin top, soft vertical shading, so tilting/nodding the head ±30° never detaches or exposes a gap), plus collar/choker ribbon, shoulders, outfit, arms, and body with head and ALL hair removed (ZERO hair-shaped cutouts).',
-            'COMPLETE SOLID front hair bangs, crown top hair, headpiece/flowers, and face-framing cheek locks ONLY (NO collar ribbon, NO body, NO face, NO back hair, NO rear twin-tails).',
-          ]
-        : [
-            'COMPLETE SOLID rear back hair curtain hanging behind the head, neck, and shoulders — fill the entire center behind the head and body with continuous solid hair strands and inner shadow (ZERO hollow cutout hole).',
-            'COMPLETE SOLID body & outfit with an ELONGATED LIVE2D NECK PLUG: extend the neck cylinder substantially upward by ~50% well past the original chin height into the hidden lower-face region (smooth rounded dome skin top, soft vertical shading, so tilting/nodding the head ±30° never detaches or exposes a gap), plus collar/choker ribbon, shoulders, outfit, arms, and body with head and ALL hair removed (ZERO hair-shaped cutouts).',
-            'COMPLETE SOLID front hair bangs, crown top hair, headpiece/flowers, and face-framing cheek locks ONLY (NO collar ribbon, NO body, NO face, NO back hair).',
-          ];
+      const structureDescByRole: Record<string, string> = {
+        back_hair: hasTwinTails
+          ? 'COMPLETE SOLID rear back hair curtain hanging behind the head, neck, and shoulders (including any animal ears such as bunny/cat/fox ears or rear back wings attached behind the head/shoulders if present) — fill the entire center behind the head and body with continuous solid hair strands and inner shadow (ZERO hollow cutout hole; exclude side twin-tails, body, face, and front bangs).'
+          : 'COMPLETE SOLID rear back hair curtain hanging behind the head, neck, and shoulders (including any animal ears such as bunny/cat/fox ears or rear back wings attached behind the head/shoulders if present) — fill the entire center behind the head and body with continuous solid hair strands and inner shadow (ZERO hollow cutout hole).',
+        twin_tail_l: 'LEFT-SIDE twin-tail / long side hair bundle and its left hair tie/ribbon ONLY (on the left half of the image), solidly reconstructing strands hidden behind shoulders or arms.',
+        twin_tail_r: 'RIGHT-SIDE twin-tail / long side hair bundle and its right hair tie/ribbon ONLY (on the right half of the image), solidly reconstructing strands hidden behind shoulders or arms.',
+        body: 'COMPLETE SOLID body & outfit with an ELONGATED LIVE2D NECK PLUG: extend the neck cylinder substantially upward by ~50% well past the original chin height into the hidden lower-face region (smooth rounded dome skin top, soft vertical shading, so tilting/nodding the head ±30° never detaches or exposes a gap), plus collar/choker ribbon, shoulders, outfit, arms, and body with head and ALL hair removed (ZERO hair-shaped cutouts).',
+        front_hair: 'COMPLETE SOLID front hair bangs, crown top hair, headpiece/flowers/ahoge, and face-framing cheek locks ONLY (NO collar ribbon, NO body, NO face, NO back hair, NO rear twin-tails).',
+      };
+      const structureDescriptions: string[] = structureRoles.map((r) => structureDescByRole[r]);
 
-      const facialRoles: PartRole[] = ['head_base', 'eye_l', 'eye_r', 'eyebrows', 'mouth'];
+      const facialRoles: PartRole[] = [
+        'head_base',
+        'eye_l',
+        'eye_r',
+        'eyebrows',
+        'mouth',
+        ...(frontHairInRoi ? (['front_hair'] as PartRole[]) : []),
+      ];
       const facialDescriptions: string[] = [
         'COMPLETE 100% SOLID bald oval head & face skin base ONLY (smooth forehead, temples, cheeks, ears, crisp V-shaped jawline and chin, subtle nose dot and cheek blush) — NO eyes, NO eyebrows, NO mouth, NO bangs/hair; CRITICAL ZERO-NECK RULE: cut razor-clean strictly along the bottom jawline & chin contour with ABSOLUTELY ZERO neck skin, ZERO neck stump, and ZERO throat shadow hanging below the chin (100% transparent immediately beneath the chin line).',
         'Single LEFT eye ONLY (on the left side of the image: upper/lower eyelashes, complete white sclera, colored iris, highlights — NO skin, NO eyebrow, NO hair, NO right eye).',
         'Single RIGHT eye ONLY (on the right side of the image: upper/lower eyelashes, complete white sclera, colored iris, highlights — NO skin, NO eyebrow, NO hair, NO left eye).',
         'Both eyebrows ONLY (smooth continuous strokes matching character brow color, completing any portion hidden behind bangs — NO skin, NO eyes, NO hair).',
         'Character’s neutral closed mouth line ONLY (clean stroke at exact mouth coordinates — everything else 100% transparent).',
+        ...(frontHairInRoi ? [structureDescByRole.front_hair] : []),
       ];
 
       const runStructureTrack = async (): Promise<void> => {
