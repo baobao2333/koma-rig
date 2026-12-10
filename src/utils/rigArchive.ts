@@ -205,7 +205,7 @@ function normalizeRect(raw: any, fallback: RectNorm): RectNorm {
   };
 }
 
-function normalizeLandmarks(raw: any): AvatarLandmarks {
+export function normalizeLandmarks(raw: any): AvatarLandmarks {
   const d = DEFAULT_PRESET_MODEL.landmarks;
   return {
     headPivot: normalizePoint(raw?.headPivot, d.headPivot),
@@ -236,7 +236,7 @@ function normalizeLandmarks(raw: any): AvatarLandmarks {
   };
 }
 
-function normalizeRole(raw: unknown): PartRole {
+export function normalizeRole(raw: unknown): PartRole {
   return typeof raw === 'string' && VALID_ROLES.has(raw as PartRole)
     ? (raw as PartRole)
     : 'custom';

@@ -2,8 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   Download,
-  Layers,
-  Package,
+  ChevronDown,
   Upload,
   History,
   KeyRound,
@@ -57,6 +56,7 @@ import {
   exportRigBundleZip,
   exportRigLayersPsd,
   exportCubismPackageZip,
+  exportVtsPackageZip,
   exportHistoryBackupZip,
   importRigFromFile,
 } from './utils/exporter';
@@ -85,6 +85,14 @@ import {
   saveUploadDraft,
   setActiveModelId,
 } from './services/historyStorage';
+
+const RIG_BACKUP = { label: 'KomaRig 资产包', detail: '可重新导入', run: exportRigBundleZip };
+const EXPORT_FORMATS = [
+  { label: 'VTube Studio 运行包', detail: '.moc3 + 纹理', run: exportVtsPackageZip },
+  { label: 'Cubism 编辑素材', detail: '分组 PSD + 预设', run: exportCubismPackageZip },
+  { label: '多图层 PSD', detail: 'Photoshop / Krita', run: exportRigLayersPsd },
+  RIG_BACKUP,
+];
 
 const STAGE_SWATCHES: Array<{ id: StageBackground; label: string; color: string; ring: string }> = [
   { id: 'paper', label: '画纸', color: '#F3F0E8', ring: '#CFC8BC' },
@@ -144,8 +152,7 @@ export default function App() {
     ? (hasPostProcessKey ? '双引擎就绪' : '生图就绪 · 待配拆件')
     : (hasPostProcessKey ? '拆件就绪 · 待配生图' : 'API 设置');
   const [isExporting, setIsExporting] = useState(false);
-  const [isExportingPsd, setIsExportingPsd] = useState(false);
-  const [isExportingCubism, setIsExportingCubism] = useState(false);
+  const exportMenu = useRef<HTMLDivElement>(null);
   const [isExportingAll, setIsExportingAll] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isStageDragOver, setIsStageDragOver] = useState(false);
@@ -659,44 +666,19 @@ export default function App() {
     setActiveModelId(nextModel.id);
   }, []);
 
-  const handleExportZip = useCallback(async () => {
+  async function handleExport(format: typeof EXPORT_FORMATS[number]) {
+    exportMenu.current?.hidePopover();
     if (isExporting) return;
     setIsExporting(true);
     try {
-      await exportRigBundleZip(model);
-      showToast(`已导出「${model.name}」部件资产包 (.zip)`);
-    } catch {
-      showToast('导出失败，请重试');
+      await format.run(model);
+      showToast(`已导出「${model.name}」${format.label}`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '导出失败，请重试');
     } finally {
       setIsExporting(false);
     }
-  }, [isExporting, model, showToast]);
-
-  const handleExportPsd = useCallback(async () => {
-    if (isExportingPsd) return;
-    setIsExportingPsd(true);
-    try {
-      await exportRigLayersPsd(model);
-      showToast(`已导出多图层 PSD（${model.parts.length} 层，兼容 Krita / PS）`);
-    } catch (err: any) {
-      showToast(err?.message || '导出 PSD 失败，请重试');
-    } finally {
-      setIsExportingPsd(false);
-    }
-  }, [isExportingPsd, model, showToast]);
-
-  const handleExportCubism = useCallback(async () => {
-    if (isExportingCubism) return;
-    setIsExportingCubism(true);
-    try {
-      await exportCubismPackageZip(model);
-      showToast(`已导出 Live2D Cubism / VTS 规范包（分组 PSD + physics3 + vtube.json）`);
-    } catch (err: any) {
-      showToast(err?.message || '导出 Cubism 包失败，请重试');
-    } finally {
-      setIsExportingCubism(false);
-    }
-  }, [isExportingCubism, model, showToast]);
+  }
 
   const handleExportHistoryRecord = useCallback(
     async (id: string) => {
@@ -1097,7 +1079,7 @@ export default function App() {
         </div>
       )}
       {/* TOP FULL-WIDTH ATELIER COMMAND BAR */}
-      <header className="shrink-0 bg-white border-b border-[#E4DFD5] px-3 py-2 sm:px-4 sm:py-0 sm:h-[54px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 z-30">
+      <header className="shrink-0 bg-white border-b border-[#E4DFD5] px-3 py-2 sm:px-4 sm:min-h-[54px] flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 sm:gap-3 z-30">
         {/* Left: Brand Identity & GitHub Open-Source Link */}
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2.5 shrink-0">
@@ -1135,12 +1117,12 @@ export default function App() {
             >
               <path d="M12 0.5C5.37 0.5 0 5.87 0 12.5c0 5.3 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.295 24 17.8 24 12.5 24 5.87 18.627 0.5 12 0.5z" />
             </svg>
-            <span className="hidden sm:inline">GitHub</span>
+            <span className="hidden 2xl:inline">GitHub</span>
           </a>
         </div>
 
         {/* Center: Segmented Stage Controls & Backdrop Swatches */}
-        <div className="hidden lg:flex items-center gap-1.5 xl:gap-2.5">
+        <div className="hidden lg:flex lg:max-xl:order-last lg:max-xl:mx-auto items-center gap-1.5 2xl:gap-2.5 whitespace-nowrap">
           <div className="inline-flex items-center rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] p-0.5">
             {stageToggleButtons.map((btn) => {
               const Icon = btn.icon;
@@ -1150,7 +1132,7 @@ export default function App() {
                 <button
                   key={btn.key}
                   onClick={() => toggleSetting(btn.key)}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 xl:px-2.5 py-1 text-[11.5px] font-medium transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-md px-1.5 2xl:px-2.5 py-1 text-[11.5px] font-medium transition cursor-pointer ${
                     active
                       ? isWarmToggle
                         ? 'bg-[#E85D2A] text-white shadow-xs'
@@ -1191,8 +1173,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right: Telemetry, History, Import/Export, PSD, Settings & Create CTA */}
-        <div className="flex items-center justify-end gap-1.5 sm:shrink-0">
+        {/* Right: Telemetry, History, Import/Export, Settings & Create CTA */}
+        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:shrink-0">
           <div className="hidden 2xl:flex items-center gap-1.5 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] px-2 py-1 font-mono-num text-[11px] text-[#4C4843]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#1F8A5B]" />
             {fps} FPS
@@ -1243,18 +1225,38 @@ export default function App() {
           </button>
 
           <button
-            onClick={handleExportZip}
+            popoverTarget="export-formats"
+            onClick={(event) => {
+              const menu = exportMenu.current;
+              if (!menu) return;
+              const rect = event.currentTarget.getBoundingClientRect();
+              menu.style.top = `${rect.bottom + 6}px`;
+              menu.style.right = `${Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - 288))}px`;
+            }}
             disabled={isExporting}
-            title="导出当前角色资产包 (.zip)"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#1A1917]/30 px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#254EDB]/30 bg-[#EEF2FD] hover:bg-[#E0E7FB] px-2.5 py-1.5 text-[11.5px] font-medium text-[#1D40BC] transition cursor-pointer disabled:opacity-50"
           >
-            {isExporting ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Download className="w-3.5 h-3.5" />
-            )}
-            导出
+            {isExporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            {isExporting ? '导出中' : '导出'}
+            <ChevronDown className="w-3.5 h-3.5" />
           </button>
+          <div
+            ref={exportMenu}
+            id="export-formats"
+            popover="auto"
+            className="fixed inset-auto m-0 w-[280px] max-w-[calc(100vw-16px)] rounded-xl border border-[#E2DDD3] bg-white p-1.5 shadow-lg"
+          >
+            {EXPORT_FORMATS.map((format) => (
+              <button
+                key={format.label}
+                onClick={() => handleExport(format)}
+                className="flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs font-medium text-[#2A2825] hover:bg-[#EEF2FD] hover:text-[#1D40BC] cursor-pointer"
+              >
+                {format.label}
+                <span className="text-[11px] font-normal text-[#746F66]">{format.detail}</span>
+              </button>
+            ))}
+          </div>
 
           <button
             onClick={openApiSettings}
@@ -1266,36 +1268,6 @@ export default function App() {
           >
             <KeyRound className="w-3.5 h-3.5" />
             {apiStatus}
-          </button>
-
-          <button
-            onClick={handleExportPsd}
-            aria-label="导出 PSD"
-            title="导出多图层 PSD（兼容 Krita / Photoshop）"
-            disabled={isExportingPsd}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#1A1917]/30 px-2.5 py-1.5 text-[11.5px] font-medium text-[#2A2825] transition cursor-pointer disabled:opacity-50"
-          >
-            {isExportingPsd ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Layers className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden sm:inline">导出 PSD</span>
-          </button>
-
-          <button
-            onClick={handleExportCubism}
-            aria-label="导出 Cubism 包"
-            title="导出 Live2D Cubism 规范分组 PSD + physics3.json + VTube Studio 映射模板 (.zip)"
-            disabled={isExportingCubism}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#254EDB]/30 bg-[#EEF2FD] hover:bg-[#E0E7FB] px-2.5 py-1.5 text-[11.5px] font-medium text-[#1D40BC] transition cursor-pointer disabled:opacity-50"
-          >
-            {isExportingCubism ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Package className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden xl:inline">Cubism / VTS</span>
           </button>
 
           <button
@@ -1574,7 +1546,7 @@ export default function App() {
         onRenameRecord={handleRenameHistoryRecord}
         onDeleteRecord={handleDeleteHistoryRecord}
         onClearAll={handleClearAllHistory}
-        onExportCurrent={handleExportZip}
+        onExportCurrent={() => handleExport(RIG_BACKUP)}
         onExportRecord={handleExportHistoryRecord}
         onExportAll={handleExportAllHistory}
         onImportFile={handleImportFile}

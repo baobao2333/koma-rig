@@ -3,14 +3,9 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { PNG } from 'pngjs';
 import type { AvatarLandmarks, PartRole } from '../src/types/rig.js';
-import {
-  buildCubismGroupedPsd,
-  buildCubismPhysics3Json,
-  buildCubismReadmeText,
-  buildVTubeStudioTemplateJson,
-  sanitizeCubismModelId,
-  type CubismPartSource,
-} from '../src/utils/cubismBuilder.js';
+import { buildCubismEditorPackage, type CubismPartSource } from '../src/utils/cubismBuilder.js';
+import { normalizeRole } from '../src/utils/rigArchive.js';
+import { buildVtsPackage } from '../src/utils/vts/package.js';
 
 interface ManifestPart {
   id?: string;
@@ -64,7 +59,8 @@ function resampleRgbaBilinear(
 export async function convertRigToCubismPackage(
   inputPath: string,
   outputZipPath: string,
-  modelIdOverride?: string
+  modelIdOverride?: string,
+  format: 'editor' | 'runtime' = 'editor'
 ): Promise<{
   outputZipPath: string;
   modelId: string;
@@ -116,12 +112,12 @@ export async function convertRigToCubismPackage(
   const width = Math.max(manifest.width || 0, ...decoded.map((d) => d.width));
   const height = Math.max(manifest.height || 0, ...decoded.map((d) => d.height));
   const displayName = manifest.name?.trim() || path.basename(absInput, path.extname(absInput)) || 'KomaRig_Avatar';
-  const modelId = sanitizeCubismModelId(modelIdOverride || displayName);
+  if (![width, height].every((n) => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid canvas size.');
 
   const cubismParts: CubismPartSource[] = decoded.map(({ meta, idx, width: pw, height: ph, rgba }) => ({
     id: meta.id || `part_${idx}`,
     name: meta.name || path.basename(meta.file, '.png'),
-    role: (meta.role || 'custom') as PartRole,
+    role: normalizeRole(meta.role),
     zIndex: typeof meta.zIndex === 'number' ? meta.zIndex : idx * 10,
     rgba: resampleRgbaBilinear(rgba, pw, ph, width, height),
     opacity: meta.opacity ?? 1,
@@ -131,40 +127,17 @@ export async function convertRigToCubismPackage(
     pivot: meta.pivot,
   }));
 
-  const { psdBytes, mappings } = buildCubismGroupedPsd({
-    name: displayName,
-    width,
-    height,
-    landmarks: manifest.landmarks,
-    parts: cubismParts,
-  });
-  const physicsJson = buildCubismPhysics3Json(cubismParts);
-  const vtubeJson = buildVTubeStudioTemplateJson(modelId, displayName);
-  const readmeText = buildCubismReadmeText(displayName, modelId, mappings);
+  const input = { name: displayName, width, height, landmarks: manifest.landmarks, parts: cubismParts };
+  const name = modelIdOverride || displayName;
+  const { zip, modelId, layerCount } = format === 'runtime'
+    ? await buildVtsPackage(input, async (pixels, size) => {
+        const page = new PNG({ width: size, height: size });
+        page.data = Buffer.from(pixels.buffer);
+        return PNG.sync.write(page);
+      }, name)
+    : buildCubismEditorPackage(input, name);
 
-  const outZip = new JSZip();
-  outZip.file(`${modelId}_cubism.psd`, psdBytes);
-  outZip.file(`${modelId}.physics3.json`, JSON.stringify(physicsJson, null, 2));
-  outZip.file(`${modelId}.vtube.json`, JSON.stringify(vtubeJson, null, 2));
-  outZip.file(
-    'cubism_rig_guide.json',
-    JSON.stringify(
-      {
-        schema: 'komarig-cubism/v1',
-        modelId,
-        displayName,
-        width,
-        height,
-        landmarks: manifest.landmarks,
-        layers: mappings,
-      },
-      null,
-      2
-    )
-  );
-  outZip.file('README_Cubism_VTS.txt', readmeText);
-
-  const buf = await outZip.generateAsync({ type: 'nodebuffer' });
+  const buf = await zip.generateAsync({ type: 'nodebuffer' });
   const absOut = path.resolve(outputZipPath);
   await fs.mkdir(path.dirname(absOut), { recursive: true });
   await fs.writeFile(absOut, buf);
@@ -174,20 +147,23 @@ export async function convertRigToCubismPackage(
     modelId,
     width,
     height,
-    layerCount: mappings.length,
+    layerCount,
     bytes: buf.length,
   };
 }
 
+const runtime = process.argv[2] === '--runtime';
+const command = runtime ? 'layers-to-vts' : 'layers-to-cubism';
+
 async function cliMain() {
-  const [inputArg, outputArg, modelIdArg] = process.argv.slice(2);
+  const [inputArg, outputArg, modelIdArg] = process.argv.slice(runtime ? 3 : 2);
   if (!inputArg || !outputArg) {
-    console.error('Usage: npm run layers-to-cubism -- <rig.zip|rig.model.json|dir> <output_cubism_vts.zip> [modelId]');
+    console.error(`Usage: npm run ${command} -- <rig.zip|rig.model.json|dir> <output.zip> [modelId]`);
     process.exit(1);
   }
-  const result = await convertRigToCubismPackage(inputArg, outputArg, modelIdArg);
+  const result = await convertRigToCubismPackage(inputArg, outputArg, modelIdArg, runtime ? 'runtime' : 'editor');
   console.log(
-    `[layers-to-cubism] Wrote ${result.outputZipPath} (modelId=${result.modelId}, ${result.width}x${result.height}, ${result.layerCount} layers, ${(result.bytes / 1024 / 1024).toFixed(2)} MB)`
+    `[${command}] Wrote ${result.outputZipPath} (modelId=${result.modelId}, ${result.width}x${result.height}, ${result.layerCount} layers, ${(result.bytes / 1024 / 1024).toFixed(2)} MB)`
   );
 }
 
@@ -204,7 +180,7 @@ const isEntryPoint = (() => {
 
 if (isEntryPoint) {
   cliMain().catch((err) => {
-    console.error('[layers-to-cubism] Failed:', err instanceof Error ? err.message : err);
+    console.error(`[${command}] Failed:`, err instanceof Error ? err.message : err);
     process.exit(1);
   });
 }

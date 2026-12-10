@@ -1,13 +1,5 @@
-import JSZip from 'jszip';
 import type { AvatarModel } from '../types/rig';
-import {
-  buildCubismGroupedPsd,
-  buildCubismPhysics3Json,
-  buildCubismReadmeText,
-  buildVTubeStudioTemplateJson,
-  sanitizeCubismModelId,
-  type CubismPartSource,
-} from './cubismBuilder';
+import { buildCubismEditorPackage, type CubismPackageInput, type CubismPartSource } from './cubismBuilder';
 import { buildMultiLayerPsd, type PsdLayerInput } from './psdBuilder';
 
 export {
@@ -90,14 +82,7 @@ export async function exportRigLayersPsd(model: AvatarModel): Promise<void> {
   triggerDownload(blob, `${sanitizeFileStem(model.name)}_layers.psd`);
 }
 
-/**
- * Export a Live2D Cubism Editor & VTube Studio workflow bundle (.zip) containing:
- * - <modelId>_cubism.psd: hierarchically grouped 8-bit RGBA PSD matching Cubism template structure
- * - <modelId>.physics3.json: Cubism SDK v3 pendulum physics preset (HairFront / HairSide / HairBack)
- * - <modelId>.vtube.json: VTube Studio parameter mapping template
- * - cubism_rig_guide.json & README_Cubism_VTS.txt: step-by-step Cubism Free -> .moc3 -> VTS instructions
- */
-export async function exportCubismPackageZip(model: AvatarModel): Promise<void> {
+async function loadCubismInput(model: AvatarModel): Promise<CubismPackageInput> {
   const sortedParts = [...model.parts].sort((a, b) => a.zIndex - b.zIndex);
   if (sortedParts.length === 0) {
     throw new Error('当前模型没有可导出的图层。');
@@ -130,7 +115,7 @@ export async function exportCubismPackageZip(model: AvatarModel): Promise<void> 
       name: part.name,
       role: part.role,
       zIndex: part.zIndex,
-      rgba: new Uint8ClampedArray(data),
+      rgba: data,
       opacity: part.opacity,
       visible: part.visible,
       physicsWeight: part.physicsWeight,
@@ -139,40 +124,30 @@ export async function exportCubismPackageZip(model: AvatarModel): Promise<void> 
     };
   });
 
-  const modelId = sanitizeCubismModelId(model.name);
-  const { psdBytes, mappings } = buildCubismGroupedPsd({
-    name: model.name,
-    width,
-    height,
-    landmarks: model.landmarks,
-    parts: cubismParts,
-  });
-  const physicsJson = buildCubismPhysics3Json(cubismParts);
-  const vtubeJson = buildVTubeStudioTemplateJson(modelId, model.name);
-  const readmeText = buildCubismReadmeText(model.name, modelId, mappings);
+  return { name: model.name, width, height, landmarks: model.landmarks, parts: cubismParts };
+}
 
-  const zip = new JSZip();
-  zip.file(`${modelId}_cubism.psd`, psdBytes);
-  zip.file(`${modelId}.physics3.json`, JSON.stringify(physicsJson, null, 2));
-  zip.file(`${modelId}.vtube.json`, JSON.stringify(vtubeJson, null, 2));
-  zip.file(
-    'cubism_rig_guide.json',
-    JSON.stringify(
-      {
-        schema: 'komarig-cubism/v1',
-        modelId,
-        displayName: model.name,
-        width,
-        height,
-        landmarks: model.landmarks,
-        layers: mappings,
-      },
-      null,
-      2
-    )
-  );
-  zip.file('README_Cubism_VTS.txt', readmeText);
-
+export async function exportCubismPackageZip(model: AvatarModel): Promise<void> {
+  const { zip } = buildCubismEditorPackage(await loadCubismInput(model));
   const content = await zip.generateAsync({ type: 'blob' });
   triggerDownload(content, `${sanitizeFileStem(model.name)}_cubism_vts.zip`);
+}
+
+async function encodeAtlasPng(pixels: Uint8ClampedArray<ArrayBuffer>, size: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法创建模型纹理画布。');
+  ctx.putImageData(new ImageData(pixels, size, size), 0, 0);
+  const png = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('模型纹理编码失败。')), 'image/png');
+  });
+  return new Uint8Array(await png.arrayBuffer());
+}
+
+export async function exportVtsPackageZip(model: AvatarModel): Promise<void> {
+  const { buildVtsPackage } = await import('./vts/package');
+  const { zip } = await buildVtsPackage(await loadCubismInput(model), encodeAtlasPng);
+  const content = await zip.generateAsync({ type: 'blob' });
+  triggerDownload(content, `${sanitizeFileStem(model.name)}_vts.zip`);
 }

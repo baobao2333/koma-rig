@@ -159,7 +159,22 @@ npx wrangler secret put RELAY_API_KEY # 或 GEMINI_API_KEY
 
 ## 导入与导出资产包格式
 
-点击右上角 **「导出」** 后，将生成一个 `<角色名>_parts.zip` 压缩包；点击 **「导入」** 或直接拖拽 `.zip` 到历史记录抽屉即可原样恢复（同时支持历史记录批量备份包 `komarig_history_*.zip`）：
+### VTube Studio
+
+在右上角选择 **「导出 → VTube Studio 运行包」**。将 ZIP 中的整个模型文件夹解压到 `VTube Studio_Data/StreamingAssets/Live2DModels/` 下，在 VTube Studio 首次加载时选择 **Auto-Setup**，由 VTS 生成本机的 `.vtube.json`。[VTube Studio 导入说明](https://github.com/DenchiSoft/VTubeStudio/wiki/Loading-your-own-Models)
+
+运行包包含 `.moc3`、`.model3.json`、透明 PNG 纹理图集、`.cdi3.json` 和按需生成的 `.physics3.json`。导出器根据可见图层、部件类型和锚点自动绑定。独立眼睛和嘴部图层支持眨眼及口型，只有身体的模型会生成身体三轴和呼吸参数。需要精修网格、变形或物理时，可选择 **「导出 → Cubism 编辑素材」** 获取分组 PSD 和预设。
+
+已有 KomaRig 资产包也可在项目根目录直接转换。输入支持资产 ZIP、`rig.model.json` 或包含该清单的目录，末尾的模型 ID 可省略。
+
+```sh
+npm run layers-to-vts -- avatar_parts.zip Avatar_VTS.zip Avatar
+npm run layers-to-cubism -- avatar_parts.zip Avatar_editor.zip Avatar
+```
+
+### KomaRig 资产备份
+
+选择 **「导出 → KomaRig 资产包」** 生成 `<角色名>_parts.zip`。点击 **「导入」** 或将文件拖到历史记录抽屉即可恢复角色，也支持历史记录批量备份包 `komarig_history_*.zip`。
 
 ```text
 <avatar_name>_parts.zip
@@ -209,7 +224,11 @@ koma-rig/
 │   ├── types/rig.ts           # 核心类型定义
 │   └── utils/
 │       ├── rigArchive.ts      # 单角色 & 历史备份 ZIP/JSON 导入导出器
-│       └── exporter.ts        # 兼容导出入口
+│       ├── cubismBuilder.ts   # 分组 PSD、物理预设和编辑素材包
+│       ├── vts/               # atlas 排图、rig 绑定、moc3 二进制写入与 package 运行包生成
+│       └── exporter.ts        # 浏览器图层解码、纹理编码和文件下载
+├── scripts/layers-to-cubism.ts # 编辑素材与 VTS 运行包共用的命令行入口
+├── tests/vts.test.ts          # 运行包回读测试（node --import tsx --test tests/vts.test.ts）
 ├── .env.example
 ├── index.html
 ├── package.json

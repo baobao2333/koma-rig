@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import type { AvatarLandmarks, PartRole } from '../types/rig';
 import { buildGroupedPsd, type PsdGroupInput, type PsdLayerInput, type PsdNodeInput } from './psdBuilder';
 
@@ -439,16 +440,13 @@ export function buildCubismReadmeText(
     `========================================================`,
     `角色名称：${displayName}`,
     `推荐模型 ID：${modelId}`,
-    `部件数量：${mappings.length} 层（≤ 30 层，Live2D Cubism Editor 免费版完全支持）`,
+    `部件数量：${mappings.length} 层`,
     ``,
-    `为什么需要经过 Live2D Cubism Editor？`,
-    `  VTube Studio 运行时所需的 .moc3 为 Live2D Inc. 闭源专有二进制格式，任何第三方`,
-    `  开源工具都无法直接编译 .moc3。本导出包已为你准备好按 Cubism 规范分组命名的`,
-    `  多图层 PSD、物理预设 (.physics3.json) 与 VTube Studio 映射模板 (.vtube.json)，`,
-    `  只需在 Cubism Editor 免费版中套用模板并导出即可直接进 VTube Studio。`,
+    `在 KomaRig 选择「导出 → VTube Studio 运行包」可直接生成自动绑定的 .moc3 和纹理。`,
+    `本包提供分组 PSD、物理预设和参数映射参考，适合在 Cubism Editor 中手动精修绑定。`,
     ``,
     `五步导入 VTube Studio：`,
-    `  1. 打开 Live2D Cubism Editor（免费版即可），将 ${modelId}_cubism.psd 拖入窗口`,
+    `  1. 打开 Live2D Cubism Editor，将 ${modelId}_cubism.psd 拖入窗口`,
     `     → 选择「创建新模型」。`,
     `  2. 全选所有图形网格（Ctrl+A）→ 点击工具栏「自动生成网格」→ 选「标准」或「重度」。`,
     `  3. 菜单栏「文件 → 应用模板（Apply Template）」→ 选择内置「标准立绘/少女模板」`,
@@ -460,12 +458,32 @@ export function buildCubismReadmeText(
     `  5. 菜单栏「文件 → 导出供嵌入式使用 → 导出 moc3 文件」：`,
     `     - 勾选「导出物理运算设置文件 (physics3.json)」`,
     `     - 导出文件名填写 ${modelId}`,
-    `     - 将整个导出文件夹（可一并复制 ${modelId}.vtube.json 进去）放入：`,
+    `     - 将导出的模型文件和纹理目录一起放入以下文件夹`,
     `       VTube Studio_Data/StreamingAssets/Live2DModels/${modelId}/`,
-    `     重启或刷新 VTube Studio 即可载入并开启面捕！`,
+    `     首次加载时选择自动设置，再按需调整面捕映射。`,
     ``,
     `PSD 图层分组与 Cubism 映射清单（按自底向上 zIndex 排序，L/R 采用 Cubism 角色解剖视角）：`,
     ...rows,
     ``,
   ].join('\n');
+}
+
+export function buildCubismEditorPackage(input: CubismPackageInput, name = input.name) {
+  const modelId = sanitizeCubismModelId(name);
+  const { psdBytes, mappings } = buildCubismGroupedPsd(input);
+  const zip = new JSZip();
+  zip.file(`${modelId}_cubism.psd`, psdBytes);
+  zip.file(`${modelId}.physics3.json`, JSON.stringify(buildCubismPhysics3Json(input.parts), null, 2));
+  zip.file(`${modelId}.vtube.json`, JSON.stringify(buildVTubeStudioTemplateJson(modelId, input.name), null, 2));
+  zip.file('cubism_rig_guide.json', JSON.stringify({
+    schema: 'komarig-cubism/v1',
+    modelId,
+    displayName: input.name,
+    width: input.width,
+    height: input.height,
+    landmarks: input.landmarks,
+    layers: mappings,
+  }, null, 2));
+  zip.file('README_Cubism_VTS.txt', buildCubismReadmeText(input.name, modelId, mappings));
+  return { zip, modelId, layerCount: mappings.length };
 }
