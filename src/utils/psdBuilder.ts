@@ -10,11 +10,34 @@ export interface PsdLayerInput {
   hidden?: boolean;
 }
 
+export interface PsdGroupInput {
+  name: string;
+  /** Child layers or sub-groups ordered bottom-to-top. */
+  children: PsdNodeInput[];
+  /** Whether the folder is expanded in PSD editors (Photoshop / Krita / Cubism). Defaults to true. */
+  opened?: boolean;
+  /** Whether the group is hidden. Defaults to false. */
+  hidden?: boolean;
+}
+
+export type PsdNodeInput = PsdLayerInput | PsdGroupInput;
+
 export interface BuildPsdInput {
   width: number;
   height: number;
-  /** Layers ordered from bottom (lowest zIndex) to top (highest zIndex). */
+  /** Flat layers ordered from bottom (lowest zIndex) to top (highest zIndex). */
   layers: PsdLayerInput[];
+}
+
+export interface BuildGroupedPsdInput {
+  width: number;
+  height: number;
+  /** Hierarchical layer groups & layers ordered bottom-to-top. */
+  nodes: PsdNodeInput[];
+}
+
+export function isPsdGroup(node: PsdNodeInput): node is PsdGroupInput {
+  return 'children' in node && Array.isArray(node.children);
 }
 
 function clampOpacity(opacity?: number): number {
@@ -67,9 +90,67 @@ function trimTransparentBounds(
   };
 }
 
+function flattenVisibleLayers(nodes: PsdNodeInput[], parentHidden = false): PsdLayerInput[] {
+  const out: PsdLayerInput[] = [];
+  for (const node of nodes) {
+    const hidden = parentHidden || Boolean(node.hidden);
+    if (isPsdGroup(node)) {
+      out.push(...flattenVisibleLayers(node.children, hidden));
+    } else if (!hidden) {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+function encodeNodeToAgPsdLayer(node: PsdNodeInput, width: number, height: number, expectedLen: number): Layer {
+  if (isPsdGroup(node)) {
+    return {
+      name: node.name,
+      opened: node.opened ?? true,
+      hidden: Boolean(node.hidden),
+      blendMode: 'pass through',
+      children: node.children.map((child) => encodeNodeToAgPsdLayer(child, width, height, expectedLen)),
+    };
+  }
+  if (node.rgba.length !== expectedLen) {
+    throw new Error(
+      `Layer "${node.name}" buffer length ${node.rgba.length} does not match ${width}x${height}x4 (${expectedLen}).`
+    );
+  }
+  const trimmed = trimTransparentBounds(node.rgba, width, height);
+  if (!trimmed) {
+    return {
+      name: node.name,
+      left: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      opacity: clampOpacity(node.opacity),
+      hidden: Boolean(node.hidden),
+      blendMode: 'normal',
+    };
+  }
+  return {
+    name: node.name,
+    left: trimmed.left,
+    top: trimmed.top,
+    right: trimmed.right,
+    bottom: trimmed.bottom,
+    opacity: clampOpacity(node.opacity),
+    hidden: Boolean(node.hidden),
+    blendMode: 'normal',
+    imageData: {
+      width: trimmed.right - trimmed.left,
+      height: trimmed.bottom - trimmed.top,
+      data: trimmed.data,
+    },
+  };
+}
+
 /**
  * Alpha-composite visible layers bottom-to-top using Porter-Duff source-over
- * so PSD viewers (Krita, Photoshop, OS thumbnails) get a crisp merged preview.
+ * so PSD viewers (Krita, Photoshop, Live2D Cubism, OS thumbnails) get a crisp merged preview.
  */
 export function compositeRgbaLayers(width: number, height: number, layers: PsdLayerInput[]): Uint8ClampedArray {
   const pixelCount = width * height;
@@ -108,58 +189,24 @@ export function compositeRgbaLayers(width: number, height: number, layers: PsdLa
 }
 
 /**
- * Encode RGBA layers into a Krita / Photoshop / Clip Studio / Live2D compatible
- * 8-bit RGBA PSD buffer (PackBits RLE, Unicode layer names, transparent canvas,
+ * Encode hierarchical PSD folders & layers into a Live2D Cubism / Krita / Photoshop
+ * compatible 8-bit RGBA PSD buffer (PackBits RLE, Unicode names, transparent canvas,
  * tight per-layer bounds, and pre-composited preview image).
- * Pure typed-array implementation: requires no browser or node-canvas runtime.
  */
-export function buildMultiLayerPsd(input: BuildPsdInput): Uint8Array {
-  const { width, height, layers } = input;
+export function buildGroupedPsd(input: BuildGroupedPsdInput): Uint8Array {
+  const { width, height, nodes } = input;
   if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
     throw new Error(`Invalid PSD dimensions: ${width}x${height}`);
   }
-  if (layers.length === 0) {
-    throw new Error('At least one layer is required to build a PSD.');
+  if (nodes.length === 0) {
+    throw new Error('At least one layer or group is required to build a PSD.');
   }
 
   const expectedLen = width * height * 4;
-  const children: Layer[] = layers.map((layer) => {
-    if (layer.rgba.length !== expectedLen) {
-      throw new Error(
-        `Layer "${layer.name}" buffer length ${layer.rgba.length} does not match ${width}x${height}x4 (${expectedLen}).`
-      );
-    }
-    const trimmed = trimTransparentBounds(layer.rgba, width, height);
-    if (!trimmed) {
-      return {
-        name: layer.name,
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-        opacity: clampOpacity(layer.opacity),
-        hidden: Boolean(layer.hidden),
-        blendMode: 'normal',
-      };
-    }
-    return {
-      name: layer.name,
-      left: trimmed.left,
-      top: trimmed.top,
-      right: trimmed.right,
-      bottom: trimmed.bottom,
-      opacity: clampOpacity(layer.opacity),
-      hidden: Boolean(layer.hidden),
-      blendMode: 'normal',
-      imageData: {
-        width: trimmed.right - trimmed.left,
-        height: trimmed.bottom - trimmed.top,
-        data: trimmed.data,
-      },
-    };
-  });
+  const children: Layer[] = nodes.map((node) => encodeNodeToAgPsdLayer(node, width, height, expectedLen));
+  const visibleLayers = flattenVisibleLayers(nodes);
+  const composite = compositeRgbaLayers(width, height, visibleLayers);
 
-  const composite = compositeRgbaLayers(width, height, layers);
   const psd: Psd = {
     width,
     height,
@@ -178,5 +225,17 @@ export function buildMultiLayerPsd(input: BuildPsdInput): Uint8Array {
     trimImageData: false,
     noBackground: true,
     generateThumbnail: false,
+  });
+}
+
+/**
+ * Encode flat RGBA layers into a Krita / Photoshop / Clip Studio / Live2D compatible
+ * 8-bit RGBA PSD buffer.
+ */
+export function buildMultiLayerPsd(input: BuildPsdInput): Uint8Array {
+  return buildGroupedPsd({
+    width: input.width,
+    height: input.height,
+    nodes: input.layers,
   });
 }

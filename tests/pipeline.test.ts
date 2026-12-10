@@ -8,6 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
 import { initializeCanvas, readPsd } from 'ag-psd';
 import { buildMultiLayerPsd } from '../src/utils/psdBuilder.js';
+import {
+  buildCubismGroupedPsd,
+  buildCubismPhysics3Json,
+  buildVTubeStudioTemplateJson,
+} from '../src/utils/cubismBuilder.js';
 import { convertLayersToPsdFile } from '../scripts/layers-to-psd.js';
 import { importRigFromFile } from '../src/utils/rigArchive.js';
 import { resolveCodexBinary, runCodexCliImageGen } from '../server/codexImageGenCli.js';
@@ -1056,4 +1061,60 @@ test('checkApiHealth defers x-api-provider to server defaults until post-process
   await checkApiHealth();
   assert.equal(seenHeaders[2].get('x-api-provider'), 'relay');
   assert.equal(HEAD_ROI_ROLES.has('front_hair'), true);
+});
+
+test('Cubism builder exports hierarchically grouped PSD, v3 physics3.json, and VTube Studio template', () => {
+  const width = 4;
+  const height = 4;
+  const solid = (r: number, g: number, b: number) => {
+    const arr = new Uint8ClampedArray(width * height * 4);
+    arr[0] = r; arr[1] = g; arr[2] = b; arr[3] = 255;
+    return arr;
+  };
+
+  const parts = [
+    { id: 'p1', name: '后发', role: 'back_hair' as const, zIndex: 10, rgba: solid(255, 180, 210), physicsWeight: 0.7 },
+    { id: 'p2', name: '左双马尾', role: 'twin_tail_l' as const, zIndex: 15, rgba: solid(255, 170, 200), physicsWeight: 1.0 },
+    { id: 'p3', name: '身体', role: 'body' as const, zIndex: 25, rgba: solid(250, 250, 255) },
+    { id: 'p4', name: '脸基', role: 'head_base' as const, zIndex: 40, rgba: solid(255, 230, 220) },
+    { id: 'p5', name: '左眼', role: 'eye_l' as const, zIndex: 50, rgba: solid(220, 80, 120) },
+    { id: 'p6', name: '闭眼', role: 'eye_closed' as const, zIndex: 54, rgba: solid(60, 40, 50) },
+    { id: 'p7', name: '闭嘴', role: 'mouth' as const, zIndex: 56, rgba: solid(180, 90, 100) },
+    { id: 'p8', name: '张嘴', role: 'mouth_open' as const, zIndex: 57, rgba: solid(240, 120, 140) },
+    { id: 'p9', name: '前刘海', role: 'front_hair' as const, zIndex: 70, rgba: solid(255, 190, 220), physicsWeight: 0.45 },
+  ];
+
+  const { psdBytes, mappings } = buildCubismGroupedPsd({ name: 'BunnyGirl', width, height, parts });
+  assert.equal(Buffer.from(psdBytes.slice(0, 4)).toString('ascii'), '8BPS');
+  assert.equal(mappings.length, parts.length);
+
+  initializeCanvas(
+    () => { throw new Error('unexpected canvas call'); },
+    (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }) as ImageData
+  );
+  const parsed = readPsd(psdBytes, { useImageData: true });
+  assert.deepEqual(parsed.children?.map((g) => g.name), ['Hair_Back', 'Hair_Side', 'Body', 'Face', 'Hair_Front']);
+
+  const faceGroup = parsed.children?.find((g) => g.name === 'Face');
+  assert.ok(faceGroup?.children);
+  const eyeClosedLayer = faceGroup.children.find((l) => l.name === 'Eye_Closed_Ref');
+  assert.equal(eyeClosedLayer?.hidden, true);
+  const mouthGroup = faceGroup.children.find((l) => l.name === 'Mouth');
+  assert.deepEqual(mouthGroup?.children?.map((l) => [l.name, Boolean(l.hidden)]), [
+    ['Mouth_Closed', false],
+    ['Mouth_Open_Ref', true],
+  ]);
+
+  const physics = buildCubismPhysics3Json(parts);
+  assert.equal(physics.Version, 3);
+  assert.equal(physics.Meta.PhysicsSettingCount, 3);
+  assert.deepEqual(physics.PhysicsSettings.map((s) => s.Output[0].Destination.Id), [
+    'ParamHairFront', 'ParamHairSide', 'ParamHairBack',
+  ]);
+
+  const vtube = buildVTubeStudioTemplateJson('BunnyGirl', '粉发兔耳少女');
+  assert.equal(vtube.FileReferences.Model, 'BunnyGirl.model3.json');
+  assert.ok(vtube.ParameterSettings.some((p) => p.OutputLive2D === 'ParamAngleX'));
+  assert.ok(vtube.ParameterSettings.some((p) => p.OutputLive2D === 'ParamEyeLOpen'));
+  assert.ok(vtube.ParameterSettings.some((p) => p.OutputLive2D === 'ParamMouthOpenY'));
 });

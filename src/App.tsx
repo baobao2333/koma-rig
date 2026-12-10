@@ -3,6 +3,7 @@ import {
   Sparkles,
   Download,
   Layers,
+  Package,
   Upload,
   History,
   KeyRound,
@@ -55,6 +56,7 @@ import {
 import {
   exportRigBundleZip,
   exportRigLayersPsd,
+  exportCubismPackageZip,
   exportHistoryBackupZip,
   importRigFromFile,
 } from './utils/exporter';
@@ -143,6 +145,7 @@ export default function App() {
     : (hasPostProcessKey ? '拆件就绪 · 待配生图' : 'API 设置');
   const [isExporting, setIsExporting] = useState(false);
   const [isExportingPsd, setIsExportingPsd] = useState(false);
+  const [isExportingCubism, setIsExportingCubism] = useState(false);
   const [isExportingAll, setIsExportingAll] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isStageDragOver, setIsStageDragOver] = useState(false);
@@ -681,6 +684,19 @@ export default function App() {
       setIsExportingPsd(false);
     }
   }, [isExportingPsd, model, showToast]);
+
+  const handleExportCubism = useCallback(async () => {
+    if (isExportingCubism) return;
+    setIsExportingCubism(true);
+    try {
+      await exportCubismPackageZip(model);
+      showToast(`已导出 Live2D Cubism / VTS 规范包（分组 PSD + physics3 + vtube.json）`);
+    } catch (err: any) {
+      showToast(err?.message || '导出 Cubism 包失败，请重试');
+    } finally {
+      setIsExportingCubism(false);
+    }
+  }, [isExportingCubism, model, showToast]);
 
   const handleExportHistoryRecord = useCallback(
     async (id: string) => {
@@ -1265,6 +1281,21 @@ export default function App() {
               <Layers className="w-3.5 h-3.5" />
             )}
             <span className="hidden sm:inline">导出 PSD</span>
+          </button>
+
+          <button
+            onClick={handleExportCubism}
+            aria-label="导出 Cubism 包"
+            title="导出 Live2D Cubism 规范分组 PSD + physics3.json + VTube Studio 映射模板 (.zip)"
+            disabled={isExportingCubism}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#254EDB]/30 bg-[#EEF2FD] hover:bg-[#E0E7FB] px-2.5 py-1.5 text-[11.5px] font-medium text-[#1D40BC] transition cursor-pointer disabled:opacity-50"
+          >
+            {isExportingCubism ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Package className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden xl:inline">Cubism / VTS</span>
           </button>
 
           <button
