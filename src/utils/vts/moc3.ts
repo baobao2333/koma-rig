@@ -18,6 +18,8 @@ export interface ArtMesh extends KeyedGeometry {
   uv: Float32Array;
   indices: number[];
   opacity: number[];
+  /** Optional per-keyform draw orders (defaults to static base order `100 + index`). */
+  drawOrder?: number[];
   mask: number;
 }
 
@@ -92,6 +94,8 @@ export function writeMoc3({ width, height, parameters, meshes, warps }: RuntimeR
     masks.length, 1, n, 0, 0, 0,
   ];
   const canvas = floats([Math.max(width, height) / 2, width / 2, height / 2, width, height, 0]);
+  const meshDrawOrders = meshes.flatMap((mesh, i) => mesh.drawOrder ?? mesh.frames.map(() => drawOrders[i]));
+  const maxDrawOrder = Math.max(1000, 100 + n, ...meshDrawOrders);
   const sections: ArrayBufferView[] = [
     integers(counts), canvas,
     // One part per drawable. Parts have a single static keyform.
@@ -122,13 +126,13 @@ export function writeMoc3({ width, height, parameters, meshes, warps }: RuntimeR
     new Float32Array(warpFrames.length).fill(1), integers(offsets.slice(meshFrames.length)),
     ...emptySections(7), // Rotation keyforms.
     floats(meshes.flatMap((mesh) => mesh.opacity)),
-    floats(meshes.flatMap((mesh, i) => mesh.frames.map(() => drawOrders[i]))),
+    floats(meshDrawOrders),
     integers(offsets.slice(0, meshFrames.length)), positions,
     // Parameter bindings, control points, topology and clipping masks.
     integers(bindings), integers(starts(bindingSizes)), integers(bindingSizes),
     integers(starts(keyCounts)), integers(keyCounts), floats(keys), floats(uv), new Int16Array(indices), integers(masks),
     // Root draw order group and its objects.
-    integers([0]), integers([n]), integers([n]), integers([Math.max(1000, 100 + n)]), integers([0]),
+    integers([0]), integers([n]), integers([n]), integers([maxDrawOrder]), integers([0]),
     repeat(n, 0), sequence(n), repeat(n, -1),
     ...emptySections(12), // Glue, glue info and glue keyforms.
   ];

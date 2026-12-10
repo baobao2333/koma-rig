@@ -13,6 +13,8 @@ export interface CubismPartSource {
   physicsWeight?: number;
   followHead?: number;
   pivot?: { x: number; y: number };
+  /** Optional multi-angle head-turn view (`front` = 0°, `left` = -60° viewer-left, `right` = +60° viewer-right). */
+  view?: 'front' | 'left' | 'right';
 }
 
 export interface CubismPackageInput {
@@ -21,6 +23,8 @@ export interface CubismPackageInput {
   height: number;
   landmarks?: AvatarLandmarks;
   parts: CubismPartSource[];
+  /** Target yaw half-range in degrees (default 60 when side views are present, or 45/60 for enhanced 3D parallax). */
+  maxYawDeg?: number;
 }
 
 export interface CubismLayerMapping {

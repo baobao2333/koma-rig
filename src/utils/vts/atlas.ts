@@ -12,6 +12,7 @@ export interface Layer extends Bounds {
   part: CubismPartSource;
   side?: 'L' | 'R';
   detached: boolean;
+  view?: 'front' | 'left' | 'right';
 }
 
 export interface Tile {
@@ -35,6 +36,8 @@ export function visibleLayers(input: CubismPackageInput, lm: AvatarLandmarks) {
     if (part.visible === false || (part.opacity ?? 1) <= 0) continue;
     if (!Number.isFinite(part.opacity ?? 1)) throw new Error(`图层透明度异常：${part.name}`);
     if (part.rgba.length !== width * height * 4) throw new Error(`图层尺寸异常：${part.name}`);
+    const view = part.view ?? 'front';
+    const isSideView = view === 'left' || view === 'right';
     const rows = new Uint8Array(height);
     const add = (x0: number, y0: number, x1: number, y1: number, side?: Layer['side'], detached = false) => {
       let left = x1, right = x0, top = y1, bottom = y0;
@@ -49,16 +52,16 @@ export function visibleLayers(input: CubismPackageInput, lm: AvatarLandmarks) {
           bottom = y + 1;
         }
       }
-      if (right > left) layers.push({ part, side, detached, left, top, right, bottom });
+      if (right > left) layers.push({ part, side, detached, view, left, top, right, bottom });
     };
-    if (part.role === 'eye_closed' || part.role === 'eyebrows') {
+    if (!isSideView && (part.role === 'eye_closed' || part.role === 'eyebrows')) {
       // Viewer left is the character's anatomical right.
       add(0, 0, middle, height, 'R');
       add(middle, 0, width, height, 'L');
       continue;
     }
     add(0, 0, width, height);
-    if (part.role !== 'back_hair' || layers.at(-1)?.part !== part) continue;
+    if (isSideView || part.role !== 'back_hair' || layers.at(-1)?.part !== part) continue;
     // A continuous transparent gap below the chin separates back ornaments from the hair.
     const hair = layers.at(-1)!;
     let gap = 0;

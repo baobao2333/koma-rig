@@ -56,11 +56,68 @@ function resampleRgbaBilinear(
   return out;
 }
 
+export interface ConvertRigOptions {
+  sideLeftDir?: string;
+  sideRightDir?: string;
+  maxYawDeg?: number;
+  extractDir?: string;
+}
+
+const SIDE_VIEW_LAYER_SPEC: Array<{
+  file: string;
+  roleFor: (view: 'left' | 'right') => PartRole;
+  zIndex: number;
+  name: string;
+  physicsWeight: number;
+}> = [
+  { file: '10_back_hair.png', roleFor: () => 'back_hair', zIndex: 10, name: '后发', physicsWeight: 0.65 },
+  { file: '40_head_base.png', roleFor: () => 'head_base', zIndex: 40, name: '脸部基底', physicsWeight: 0 },
+  { file: '50_eye_open.png', roleFor: (v) => (v === 'left' ? 'eye_l' : 'eye_r'), zIndex: 50, name: '眼睛(睁)', physicsWeight: 0 },
+  { file: '54_eye_closed.png', roleFor: () => 'eye_closed', zIndex: 54, name: '闭眼表情层', physicsWeight: 0 },
+  { file: '56_mouth.png', roleFor: () => 'mouth', zIndex: 56, name: '嘴巴(闭)', physicsWeight: 0 },
+  { file: '57_mouth_open.png', roleFor: () => 'mouth_open', zIndex: 57, name: '嘴巴(张开)', physicsWeight: 0 },
+  { file: '70_front_hair.png', roleFor: () => 'front_hair', zIndex: 70, name: '前刘海/鬓角', physicsWeight: 0.45 },
+];
+
+async function loadSideViewParts(
+  dirPath: string,
+  view: 'left' | 'right',
+  targetWidth: number,
+  targetHeight: number
+): Promise<CubismPartSource[]> {
+  const absDir = path.resolve(dirPath);
+  const parts: CubismPartSource[] = [];
+  for (const spec of SIDE_VIEW_LAYER_SPEC) {
+    const filePath = path.join(absDir, spec.file);
+    try {
+      const buf = await fs.readFile(filePath);
+      const png = PNG.sync.read(buf);
+      const rgba = new Uint8ClampedArray(png.data.buffer, png.data.byteOffset, png.data.byteLength);
+      parts.push({
+        id: `part_${view}_${spec.file.replace(/\.png$/i, '')}`,
+        name: `${spec.name}_${view}`,
+        role: spec.roleFor(view),
+        zIndex: spec.zIndex,
+        rgba: resampleRgbaBilinear(rgba, png.width, png.height, targetWidth, targetHeight),
+        opacity: 1,
+        visible: true,
+        followHead: 1,
+        physicsWeight: spec.physicsWeight,
+        view,
+      });
+    } catch {
+      // Optional side layer not present
+    }
+  }
+  return parts;
+}
+
 export async function convertRigToCubismPackage(
   inputPath: string,
   outputZipPath: string,
   modelIdOverride?: string,
-  format: 'editor' | 'runtime' = 'editor'
+  format: 'editor' | 'runtime' = 'editor',
+  options: ConvertRigOptions = {}
 ): Promise<{
   outputZipPath: string;
   modelId: string;
@@ -125,9 +182,24 @@ export async function convertRigToCubismPackage(
     physicsWeight: meta.physicsWeight,
     followHead: meta.followHead,
     pivot: meta.pivot,
+    view: 'front',
   }));
 
-  const input = { name: displayName, width, height, landmarks: manifest.landmarks, parts: cubismParts };
+  if (options.sideLeftDir) {
+    cubismParts.push(...(await loadSideViewParts(options.sideLeftDir, 'left', width, height)));
+  }
+  if (options.sideRightDir) {
+    cubismParts.push(...(await loadSideViewParts(options.sideRightDir, 'right', width, height)));
+  }
+
+  const input = {
+    name: displayName,
+    width,
+    height,
+    landmarks: manifest.landmarks,
+    parts: cubismParts,
+    maxYawDeg: options.maxYawDeg,
+  };
   const name = modelIdOverride || displayName;
   const { zip, modelId, layerCount } = format === 'runtime'
     ? await buildVtsPackage(input, async (pixels, size) => {
@@ -141,6 +213,17 @@ export async function convertRigToCubismPackage(
   const absOut = path.resolve(outputZipPath);
   await fs.mkdir(path.dirname(absOut), { recursive: true });
   await fs.writeFile(absOut, buf);
+
+  if (options.extractDir) {
+    const absExtract = path.resolve(options.extractDir);
+    await fs.rm(absExtract, { recursive: true, force: true });
+    for (const [relPath, entry] of Object.entries(zip.files)) {
+      if (entry.dir) continue;
+      const dest = path.join(absExtract, relPath);
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, await entry.async('nodebuffer'));
+    }
+  }
 
   return {
     outputZipPath: absOut,
@@ -156,12 +239,38 @@ const runtime = process.argv[2] === '--runtime';
 const command = runtime ? 'layers-to-vts' : 'layers-to-cubism';
 
 async function cliMain() {
-  const [inputArg, outputArg, modelIdArg] = process.argv.slice(runtime ? 3 : 2);
+  const rawArgs = process.argv.slice(runtime ? 3 : 2);
+  const positional: string[] = [];
+  const options: ConvertRigOptions = {};
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    if (arg === '--side-left' && rawArgs[i + 1]) {
+      options.sideLeftDir = rawArgs[++i];
+    } else if (arg === '--side-right' && rawArgs[i + 1]) {
+      options.sideRightDir = rawArgs[++i];
+    } else if (arg === '--max-yaw' && rawArgs[i + 1]) {
+      const parsed = Number(rawArgs[++i]);
+      if (Number.isFinite(parsed) && parsed > 0) options.maxYawDeg = parsed;
+    } else if (arg === '--extract' && rawArgs[i + 1]) {
+      options.extractDir = rawArgs[++i];
+    } else {
+      positional.push(arg);
+    }
+  }
+  const [inputArg, outputArg, modelIdArg] = positional;
   if (!inputArg || !outputArg) {
-    console.error(`Usage: npm run ${command} -- <rig.zip|rig.model.json|dir> <output.zip> [modelId]`);
+    console.error(
+      `Usage: npm run ${command} -- <rig.zip|rig.model.json|dir> <output.zip> [modelId] [--side-left <dir>] [--side-right <dir>] [--max-yaw <deg>] [--extract <dir>]`
+    );
     process.exit(1);
   }
-  const result = await convertRigToCubismPackage(inputArg, outputArg, modelIdArg, runtime ? 'runtime' : 'editor');
+  const result = await convertRigToCubismPackage(
+    inputArg,
+    outputArg,
+    modelIdArg,
+    runtime ? 'runtime' : 'editor',
+    options
+  );
   console.log(
     `[${command}] Wrote ${result.outputZipPath} (modelId=${result.modelId}, ${result.width}x${result.height}, ${result.layerCount} layers, ${(result.bytes / 1024 / 1024).toFixed(2)} MB)`
   );
