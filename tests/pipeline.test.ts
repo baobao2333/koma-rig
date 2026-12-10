@@ -8,6 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
 import { initializeCanvas, readPsd } from 'ag-psd';
 import { buildMultiLayerPsd } from '../src/utils/psdBuilder.js';
+import { convertLayersToPsdFile } from '../scripts/layers-to-psd.js';
+import { importRigFromFile } from '../src/utils/rigArchive.js';
 import { resolveCodexBinary, runCodexCliImageGen } from '../server/codexImageGenCli.js';
 import { isLoopbackAddress } from '../server/codexImageGen.js';
 import {
@@ -954,4 +956,65 @@ test('Nano Banana Interactions v1beta client stays isolated from non-Interaction
   assert.match(nbSource, /const interactionsAi = createGeminiClient\(cfg, 'v1beta'\);/);
   assert.match(nbSource, /const ai = createGeminiClient\(cfg\);/);
   assert.match(nbSource, /interactionsAi\.interactions/);
+});
+
+test('Relay server key is NOT forwarded to client-overridden x-api-base-url on Node or Worker', async (t) => {
+  const rogue = await makeUpstream(t, (_call, res) => sendJson(res, { data: [] }));
+  withEnv(t, {
+    API_PROVIDER: 'relay',
+    API_BASE_URL: 'https://vibeshell.ai/v1',
+    RELAY_API_KEY: 'secret-server-relay-key',
+  });
+  const appUrl = await listen(t, createServer(createApp()));
+  const nodeRes = await fetch(`${appUrl}/api/detect-landmarks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-base-url': rogue.url },
+    body: JSON.stringify({ imageUrl: IMAGE }),
+  });
+  assert.equal(nodeRes.status, 401);
+  assert.equal(rogue.calls.length, 0);
+
+  const workerEnv: WorkerEnv = {
+    ASSETS: { fetch: async () => new Response('Asset') },
+    API_PROVIDER: 'relay',
+    API_BASE_URL: 'https://vibeshell.ai/v1',
+    RELAY_API_KEY: 'secret-server-relay-key',
+  };
+  const workerRes = await worker.fetch(new Request('https://worker.example/api/detect-landmarks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-base-url': rogue.url },
+    body: JSON.stringify({ imageUrl: IMAGE }),
+  }), workerEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(workerRes.status, 401);
+  assert.equal(rogue.calls.length, 0);
+});
+
+test('convertLayersToPsdFile unifies mixed 2K structure and 1.5K ROI layer sizes into one PSD', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'koma-mixed-psd-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  await fs.writeFile(path.join(dir, '10_body.png'), png(4, 6));
+  await fs.writeFile(path.join(dir, '50_eye_l.png'), png(2, 6));
+  const outPsd = path.join(dir, 'out.psd');
+  const meta = await convertLayersToPsdFile(dir, outPsd);
+  assert.equal(meta.width, 4);
+  assert.equal(meta.height, 1);
+  assert.equal(meta.layerCount, 2);
+  const bytes = await fs.readFile(outPsd);
+  assert.equal(bytes.subarray(0, 4).toString('ascii'), '8BPS');
+});
+
+test('importRigFromFile deduplicates duplicate part IDs cleanly', async () => {
+  const jsonPayload = JSON.stringify({
+    name: 'Dup Test',
+    width: 512,
+    height: 512,
+    parts: [
+      { id: 'part_eye_l', name: '左眼', role: 'eye_l', imageUrl: IMAGE, zIndex: 50 },
+      { id: 'part_eye_l', name: '左眼副本', role: 'eye_l', imageUrl: IMAGE, zIndex: 51 },
+    ],
+  });
+  const file = new File([jsonPayload], 'dup.json', { type: 'application/json' });
+  const imported = await importRigFromFile(file);
+  assert.equal(imported.kind, 'single');
+  assert.deepEqual(imported.model.parts.map((p) => p.id), ['part_eye_l', 'part_eye_l_2']);
 });

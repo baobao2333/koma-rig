@@ -144,6 +144,23 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
     }));
   };
 
+  const updateRelayEndpoint = (baseUrl: string, patch?: { layerModel?: string; imageModel?: string; visionModel?: string }) => {
+    setTestResult('postprocess');
+    setProfiles((p) => {
+      const origin = URL.parse(baseUrl)?.origin;
+      const sameOrigin = origin && origin !== 'null' && origin === URL.parse(p.relay.baseUrl)?.origin;
+      return {
+        ...p,
+        relay: {
+          ...p.relay,
+          ...patch,
+          baseUrl,
+          apiKey: sameOrigin ? p.relay.apiKey : '',
+        },
+      };
+    });
+  };
+
   const handleTest = async () => {
     setTesting((p) => ({ ...p, [tab]: true }));
     setTestResult(tab);
@@ -405,16 +422,11 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                               key={preset.baseUrl}
                               type="button"
                               onClick={() =>
-                                setProfiles((p) => ({
-                                  ...p,
-                                  relay: {
-                                    ...p.relay,
-                                    baseUrl: preset.baseUrl,
-                                    layerModel: preset.layerModel,
-                                    imageModel: preset.imageModel,
-                                    visionModel: preset.visionModel,
-                                  },
-                                }))
+                                updateRelayEndpoint(preset.baseUrl, {
+                                  layerModel: preset.layerModel,
+                                  imageModel: preset.imageModel,
+                                  visionModel: preset.visionModel,
+                                })
                               }
                               className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition cursor-pointer ${
                                 active
@@ -431,12 +443,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                     <input
                       type="url"
                       value={profiles.relay.baseUrl}
-                      onChange={(e) =>
-                        setProfiles((p) => ({
-                          ...p,
-                          relay: { ...p.relay, baseUrl: e.target.value },
-                        }))
-                      }
+                      onChange={(e) => updateRelayEndpoint(e.target.value)}
                       placeholder="https://vibeshell.ai/v1"
                       className="w-full rounded-xl border border-[#DCD6C9] bg-[#FAF8F4] px-3.5 py-2.5 text-xs font-mono-num text-[#1A1917] placeholder:text-[#9E978D] focus:border-[#254EDB] focus:bg-white focus:outline-none"
                     />

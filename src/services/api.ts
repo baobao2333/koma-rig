@@ -257,6 +257,7 @@ export function getStoredApiConfig(): ApiConnectionConfig {
 
 function buildHeaders(override?: ApiConnectionConfig, imageGenOverride?: ImageGenProfile): HeadersInit {
   const raw = readStoredProfiles();
+  const hasSavedPostProcess = Boolean(raw.v5 || raw.v4 || raw.v3 || raw.legacyKey);
   const profiles = migrateProfilesFromRaw(raw);
   const cfg = override || getActiveApiConfig(profiles);
   const headers: Record<string, string> = {
@@ -264,10 +265,12 @@ function buildHeaders(override?: ApiConnectionConfig, imageGenOverride?: ImageGe
     'x-api-provider': cfg.provider,
   };
   if (cfg.apiKey.trim()) headers['x-api-key'] = cfg.apiKey.trim();
-  if (cfg.baseUrl.trim()) headers['x-api-base-url'] = cfg.baseUrl.trim();
-  if (cfg.layerModel?.trim()) headers['x-layer-model'] = cfg.layerModel.trim();
-  if (cfg.imageModel.trim()) headers['x-image-model'] = cfg.imageModel.trim();
-  if (cfg.visionModel.trim()) headers['x-vision-model'] = cfg.visionModel.trim();
+  if (override || hasSavedPostProcess) {
+    if (cfg.baseUrl.trim()) headers['x-api-base-url'] = cfg.baseUrl.trim();
+    if (cfg.layerModel?.trim()) headers['x-layer-model'] = cfg.layerModel.trim();
+    if (cfg.imageModel.trim()) headers['x-image-model'] = cfg.imageModel.trim();
+    if (cfg.visionModel.trim()) headers['x-vision-model'] = cfg.visionModel.trim();
+  }
 
   // Until the user saves a choice, use the server's runtime-specific defaults.
   const imageGen = imageGenOverride ?? (parseStoredObject<StoredApiProfiles>(raw.v5)?.imageGen ? profiles.imageGen : undefined);

@@ -1,6 +1,7 @@
 import {
   type ApiProviderMode,
   type ProviderConfig,
+  DEFAULT_RELAY_BASE_URL,
   formatUpstreamError,
   resolveEffectiveModels,
   testProviderConnection,
@@ -92,16 +93,20 @@ function resolveProviderConfig(
     request.headers.get('x-gemini-api-key')?.trim() ||
     '';
 
-  const envKey =
-    provider === 'google'
-      ? (env.GEMINI_API_KEY || '').trim()
-      : (env.RELAY_API_KEY || env.OPENROUTER_API_KEY || '').trim();
-
+  const serverBaseUrl = (env.API_BASE_URL?.trim() || DEFAULT_RELAY_BASE_URL).replace(/\/+$/, '');
   const baseUrl =
     bodyOverride?.baseUrl?.trim() ||
     request.headers.get('x-api-base-url')?.trim() ||
     env.API_BASE_URL?.trim() ||
     undefined;
+  const effectiveBaseUrl = (baseUrl || serverBaseUrl).replace(/\/+$/, '');
+
+  const envKey =
+    provider === 'google'
+      ? (env.GEMINI_API_KEY || '').trim()
+      : effectiveBaseUrl === serverBaseUrl
+      ? (env.RELAY_API_KEY || env.OPENROUTER_API_KEY || '').trim()
+      : '';
 
   const imageModel =
     bodyOverride?.imageModel?.trim() ||
@@ -377,6 +382,7 @@ export default {
                   precomputedLandmarks,
                   precomputedHasTwinTails,
                   headRoi,
+                  signal,
                 },
                 sendEvent
               );

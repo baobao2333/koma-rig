@@ -31,6 +31,7 @@ export interface DecomposeOptions {
   precomputedLandmarks?: AvatarLandmarks;
   precomputedHasTwinTails?: boolean;
   headRoi?: HeadRoiPayload;
+  signal?: AbortSignal;
 }
 
 export interface ProgressCallback {
@@ -199,12 +200,21 @@ async function urlOrDataToExtractedImage(rawUrl: string): Promise<ExtractedImage
     return stripDataUrl(rawUrl);
   }
   if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-    const res = await fetch(rawUrl);
+    const res = await fetch(rawUrl, { redirect: 'error', signal: AbortSignal.timeout(60_000) });
     if (!res.ok) return null;
-    const ct = res.headers.get('content-type') || 'image/png';
-    const mimeType = ct.split(';')[0].trim() || 'image/png';
+    const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!ct.startsWith('image/')) {
+      await res.body?.cancel();
+      return null;
+    }
+    const contentLen = Number(res.headers.get('content-length') || 0);
+    if (contentLen > 25 * 1024 * 1024) {
+      await res.body?.cancel();
+      return null;
+    }
     const buf = Buffer.from(await res.arrayBuffer());
-    return { data: buf.toString('base64'), mimeType };
+    if (buf.byteLength === 0 || buf.byteLength > 25 * 1024 * 1024) return null;
+    return { data: buf.toString('base64'), mimeType: ct };
   }
   return null;
 }
@@ -308,27 +318,26 @@ async function fetchJsonWithTimeout(
   init: RequestInit,
   timeoutMs = 180_000
 ): Promise<{ ok: boolean; status: number; rawBody: string; json: any }> {
+  const callerSignal = init.signal ?? undefined;
   const attempt = async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    callerSignal?.throwIfAborted();
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const combinedSignal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+    const res = await fetch(url, { ...init, signal: combinedSignal });
+    const rawBody = await res.text();
+    let json: any = null;
     try {
-      const res = await fetch(url, { ...init, signal: controller.signal });
-      const rawBody = await res.text();
-      let json: any = null;
-      try {
-        json = JSON.parse(rawBody);
-      } catch {
-        // non-json response
-      }
-      return { ok: res.ok, status: res.status, rawBody, json };
-    } finally {
-      clearTimeout(timer);
+      json = JSON.parse(rawBody);
+    } catch {
+      // non-json response
     }
+    return { ok: res.ok, status: res.status, rawBody, json };
   };
 
   try {
     return await attempt();
   } catch (err: any) {
+    if (callerSignal?.aborted) throw err;
     const msg = String(err?.message || err?.cause?.code || '');
     const isTransientSocket =
       err?.name !== 'AbortError' &&
@@ -336,6 +345,7 @@ async function fetchJsonWithTimeout(
     if (!isTransientSocket) throw err;
     console.warn(`[fetchJsonWithTimeout] Transient network error (${msg}), retrying once...`);
     await new Promise((r) => setTimeout(r, 800));
+    callerSignal?.throwIfAborted();
     return attempt();
   }
 }
@@ -1387,6 +1397,8 @@ export async function decomposeCharacterPipeline(
   cleanSourceUrl: string;
   partRoiBoxes?: Record<string, { x: number; y: number; w: number; h: number }>;
 }> {
+  const signal = options.signal;
+  signal?.throwIfAborted();
   const imageSize = options.imageSize || '1K';
   const resolved = resolveEffectiveModels(cfg);
   const headRoi = options.headRoi;
@@ -1589,6 +1601,7 @@ export async function decomposeCharacterPipeline(
       });
 
     if (nativeCoreSpecs.length > 0) {
+      signal?.throwIfAborted();
       onProgress({
         step: 4,
         totalSteps: 6,
@@ -1606,10 +1619,11 @@ export async function decomposeCharacterPipeline(
           roiBox,
         });
         return part;
-      });
+      }, signal);
       parts.push(...extracted);
     }
 
+    signal?.throwIfAborted();
     const exprSpecs = allSpecs.filter((s) => ['eye_closed', 'mouth_open'].includes(s.role));
     onProgress({
       step: 5,
@@ -1630,10 +1644,11 @@ export async function decomposeCharacterPipeline(
         });
         return part;
       } catch (e) {
+        if (signal?.aborted) throw e;
         console.warn(`Optional expression part ${spec.role} skipped:`, e);
         return null;
       }
-    });
+    }, signal);
     for (const p of exprParts) {
       if (p) parts.push(p);
     }
@@ -1780,18 +1795,21 @@ export async function decomposeCharacterPipeline(
               roiBox,
             });
           } catch (err) {
+            if (signal?.aborted) throw err;
             console.warn(`[ExprTrack] Failed ${spec.role}, will retry in fallback:`, err);
           }
-        });
+        }, signal);
       };
 
       await Promise.all([runStructureTrack(), runFacialTrack(), runExpressionTrack()]);
     }
 
+    signal?.throwIfAborted();
     // Fill any remaining parts (either non-layer-model providers or fallback for any track that failed)
     const missingSpecs = allSpecs.filter((spec) => !parts.some((p) => p.role === spec.role));
     if (missingSpecs.length > 0) {
       const extracted = await runInBatches(missingSpecs, 3, async (spec) => {
+        signal?.throwIfAborted();
         onProgress({
           step: completed,
           totalSteps: total,
@@ -1799,6 +1817,7 @@ export async function decomposeCharacterPipeline(
           message: `正在拆解部件：${spec.name}...`,
         });
         const { part, roiBox } = await extractSpec(spec);
+        signal?.throwIfAborted();
         completed++;
         onProgress({
           step: completed,
@@ -1809,7 +1828,7 @@ export async function decomposeCharacterPipeline(
           roiBox,
         });
         return part;
-      });
+      }, signal);
       parts.push(...extracted);
     }
   }
@@ -1872,12 +1891,14 @@ export async function regenerateSinglePartByRole(
 async function runInBatches<T, R>(
   items: T[],
   concurrency: number,
-  worker: (item: T) => Promise<R>
+  worker: (item: T) => Promise<R>,
+  signal?: AbortSignal
 ): Promise<R[]> {
   const results: R[] = [];
   let idx = 0;
   async function next() {
     while (idx < items.length) {
+      signal?.throwIfAborted();
       const current = idx++;
       results[current] = await worker(items[current]);
     }

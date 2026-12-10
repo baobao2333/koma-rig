@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   type ApiProviderMode,
   type ProviderConfig,
+  DEFAULT_RELAY_BASE_URL,
   formatUpstreamError,
   resolveEffectiveModels,
   testProviderConnection,
@@ -62,16 +63,20 @@ function resolveProviderConfig(req: express.Request): ProviderConfig {
     req.header('x-gemini-api-key')?.trim() ||
     '';
 
-  const envKey =
-    provider === 'google'
-      ? (process.env.GEMINI_API_KEY || '').trim()
-      : (process.env.RELAY_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
-
+  const serverBaseUrl = (process.env.API_BASE_URL?.trim() || DEFAULT_RELAY_BASE_URL).replace(/\/+$/, '');
   const baseUrl =
     bodyOverride?.baseUrl?.trim() ||
     req.header('x-api-base-url')?.trim() ||
     process.env.API_BASE_URL?.trim() ||
     undefined;
+  const effectiveBaseUrl = (baseUrl || serverBaseUrl).replace(/\/+$/, '');
+
+  const envKey =
+    provider === 'google'
+      ? (process.env.GEMINI_API_KEY || '').trim()
+      : effectiveBaseUrl === serverBaseUrl
+      ? (process.env.RELAY_API_KEY || process.env.OPENROUTER_API_KEY || '').trim()
+      : '';
 
   const imageModel =
     bodyOverride?.imageModel?.trim() ||
@@ -347,6 +352,7 @@ export function createApp() {
           precomputedLandmarks,
           precomputedHasTwinTails,
           headRoi,
+          signal,
         },
         (ev) => sendEvent(ev)
       );

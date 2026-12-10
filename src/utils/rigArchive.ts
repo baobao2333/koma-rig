@@ -295,6 +295,20 @@ async function readZipBlobUrl(zip: JSZip, fullPath: string, mimeFallback = 'imag
   return URL.createObjectURL(typedBlob);
 }
 
+function deduplicatePartIds(parts: RigPart[]): RigPart[] {
+  const seen = new Set<string>();
+  return parts.map((part) => {
+    let candidate = part.id;
+    let suffix = 2;
+    while (seen.has(candidate)) {
+      candidate = `${part.id}_${suffix}`;
+      suffix++;
+    }
+    seen.add(candidate);
+    return candidate === part.id ? part : { ...part, id: candidate };
+  });
+}
+
 async function parseSingleModelFromZip(
   zip: JSZip,
   prefix: string,
@@ -376,7 +390,7 @@ async function parseSingleModelFromZip(
     sourceImageUrl,
     width: Math.max(64, Math.round(asNumber(rigJson?.width, 1024))),
     height: Math.max(64, Math.round(asNumber(rigJson?.height, 1024))),
-    parts,
+    parts: deduplicatePartIds(parts),
     landmarks: normalizeLandmarks(rigJson?.landmarks),
     createdWith: normalizeSource(rigJson?.createdWith),
     createdAt: normalizeCreatedAt(rigJson?.createdAt),
@@ -440,7 +454,7 @@ function parseSingleModelFromJson(rawText: string, fallbackName: string): Avatar
         : parts[0].imageUrl,
     width: Math.max(64, Math.round(asNumber(rigJson?.width, 1024))),
     height: Math.max(64, Math.round(asNumber(rigJson?.height, 1024))),
-    parts,
+    parts: deduplicatePartIds(parts),
     landmarks: normalizeLandmarks(rigJson?.landmarks),
     createdWith: normalizeSource(rigJson?.createdWith),
     createdAt: normalizeCreatedAt(rigJson?.createdAt),

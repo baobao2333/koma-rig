@@ -118,6 +118,42 @@ async function resolveLayerSpecs(inputPath: string): Promise<LayerSpec[]> {
     .sort((a, b) => a.zIndex - b.zIndex);
 }
 
+function resampleRgbaBilinear(
+  src: Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number
+): Uint8ClampedArray {
+  if (srcW === dstW && srcH === dstH) return src;
+  const dst = new Uint8ClampedArray(dstW * dstH * 4);
+  const xRatio = srcW / dstW;
+  const yRatio = srcH / dstH;
+  for (let y = 0; y < dstH; y++) {
+    const sy = Math.min(srcH - 1, Math.max(0, (y + 0.5) * yRatio - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(srcH - 1, y0 + 1);
+    const wy = sy - y0;
+    for (let x = 0; x < dstW; x++) {
+      const sx = Math.min(srcW - 1, Math.max(0, (x + 0.5) * xRatio - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(srcW - 1, x0 + 1);
+      const wx = sx - x0;
+      const i00 = (y0 * srcW + x0) * 4;
+      const i10 = (y0 * srcW + x1) * 4;
+      const i01 = (y1 * srcW + x0) * 4;
+      const i11 = (y1 * srcW + x1) * 4;
+      const out = (y * dstW + x) * 4;
+      for (let c = 0; c < 4; c++) {
+        const top = src[i00 + c] * (1 - wx) + src[i10 + c] * wx;
+        const bot = src[i01 + c] * (1 - wx) + src[i11 + c] * wx;
+        dst[out + c] = Math.round(top * (1 - wy) + bot * wy);
+      }
+    }
+  }
+  return dst;
+}
+
 export async function convertLayersToPsdFile(inputPath: string, outputPath: string): Promise<{
   width: number;
   height: number;
@@ -126,27 +162,20 @@ export async function convertLayersToPsdFile(inputPath: string, outputPath: stri
   outputPath: string;
 }> {
   const specs = await resolveLayerSpecs(inputPath);
-  let width = 0;
-  let height = 0;
-  const layers: PsdLayerInput[] = [];
-
-  for (const spec of specs) {
-    const decoded = decodePngRgba(await fs.readFile(spec.filePath));
-    if (width === 0) {
-      width = decoded.width;
-      height = decoded.height;
-    } else if (decoded.width !== width || decoded.height !== height) {
-      throw new Error(
-        `Layer size mismatch for ${spec.filePath}: got ${decoded.width}x${decoded.height}, expected ${width}x${height}.`
-      );
-    }
-    layers.push({
-      name: spec.name,
-      rgba: decoded.rgba,
-      opacity: spec.opacity,
-      hidden: spec.hidden,
-    });
-  }
+  const decodedList = await Promise.all(
+    specs.map(async (spec) => ({
+      spec,
+      decoded: decodePngRgba(await fs.readFile(spec.filePath)),
+    }))
+  );
+  const width = Math.max(...decodedList.map((d) => d.decoded.width));
+  const height = Math.max(...decodedList.map((d) => d.decoded.height));
+  const layers: PsdLayerInput[] = decodedList.map(({ spec, decoded }) => ({
+    name: spec.name,
+    rgba: resampleRgbaBilinear(decoded.rgba, decoded.width, decoded.height, width, height),
+    opacity: spec.opacity,
+    hidden: spec.hidden,
+  }));
 
   const psdBytes = buildMultiLayerPsd({ width, height, layers });
   const absOut = path.resolve(outputPath);

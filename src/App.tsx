@@ -566,6 +566,7 @@ export default function App() {
 
   const handleRegeneratePart = useCallback(
     async (part: RigPart) => {
+      const targetModelId = model.id;
       try {
         const useRoi = isHeadRoiRole(part.role) && shouldUseHeadRoi(model.landmarks, false);
         const fullAspectRatio = computeNearestAspectRatio(model.width, model.height);
@@ -613,7 +614,10 @@ export default function App() {
           }
         }
 
+        let applied = false;
         setModel((m) => {
+          if (m.id !== targetModelId) return m;
+          applied = true;
           const next: AvatarModel = {
             ...m,
             parts: m.parts.map((p) =>
@@ -630,6 +634,7 @@ export default function App() {
           schedulePersistModelEdit(next);
           return next;
         });
+        if (!applied) return;
         showToast(
           chosenCheck.ok
             ? `「${part.name}」重绘并对齐校验通过`
@@ -639,7 +644,7 @@ export default function App() {
         showToast(err?.message || '重绘部件失败');
       }
     },
-    [model.sourceImageUrl, model.landmarks, model.width, model.height, schedulePersistModelEdit, showToast]
+    [model.id, model.sourceImageUrl, model.landmarks, model.width, model.height, schedulePersistModelEdit, showToast]
   );
 
   const applyModelToStage = useCallback((nextModel: AvatarModel) => {
@@ -781,14 +786,23 @@ export default function App() {
 
   const handleModelReady = useCallback(
     async (newModel: AvatarModel) => {
-      applyModelToStage(newModel);
+      let saved = false;
       try {
         await saveHistoryModel(newModel, 'created');
         await refreshHistoryLists();
+        saved = true;
       } catch {
-        // ignore storage failure
+        // ignore storage quota failure while keeping model usable in memory
       }
-      showToast(`已载入并自动保存「${newModel.name}」（${newModel.parts.length} 个 Live2D 部件）`);
+      applyModelToStage(newModel);
+      if (!saved) {
+        setActiveModelId(null);
+      }
+      showToast(
+        saved
+          ? `已载入并自动保存「${newModel.name}」（${newModel.parts.length} 个 Live2D 部件）`
+          : `已载入「${newModel.name}」（本地存储空间不足未能保存历史，建议立即导出备份）`
+      );
     },
     [applyModelToStage, refreshHistoryLists, showToast]
   );

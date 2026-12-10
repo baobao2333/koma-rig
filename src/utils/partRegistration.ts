@@ -389,7 +389,7 @@ export async function validatePartRegistration(
   try {
     img = await loadImageElement(imageUrl);
   } catch {
-    return { ok: true, score: 0 };
+    return { ok: false, score: 10, reason: '图片解码失败' };
   }
 
   const natW = img.naturalWidth || 512;
