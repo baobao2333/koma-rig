@@ -11,7 +11,9 @@ import { normalizeLandmarks } from '../src/utils/rigArchive.js';
 import { packAtlas, visibleLayers } from '../src/utils/vts/atlas.js';
 import { writeMoc3 } from '../src/utils/vts/moc3.js';
 import { buildVtsPackage } from '../src/utils/vts/package.js';
+import { defringePartRgba, repairDecomposedParts } from '../src/utils/vts/repair.js';
 import { buildRuntimeRig } from '../src/utils/vts/rig.js';
+import { ThinPlateSpline2D, computeHairLockDepth, extractHeadContour } from '../src/utils/vts/tps.js';
 
 test('the CLI converts a legacy layer bundle into a self-contained animated model', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'koma-vts-'));
@@ -222,4 +224,193 @@ test('continuous ±60° 3D spherical head-proxy rig has 9 dense monotonic keyfor
   assert.ok(rig.warps.some((w) => w.id === 'WarpBunnyEarR'));
   const earL = rig.meshes.find((m) => m.id.includes('bunny_ear_l'))!;
   assert.ok(earL.drawOrder && Math.min(...earL.drawOrder) < 100);
+});
+
+test('ThinPlateSpline2D accurately maps control points and interpolates smoothly in between', () => {
+  const from: Array<[number, number]> = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+    [0, 0],
+  ];
+  const to: Array<[number, number]> = [
+    [-1.05, -0.95],
+    [0.85, -1.0],
+    [0.9, 1.05],
+    [-1.0, 1.0],
+    [0.25, -0.05],
+  ];
+  const tps = new ThinPlateSpline2D(from, to, 1e-4);
+
+  for (let i = 0; i < from.length; i++) {
+    const [mx, my] = tps.map(from[i][0], from[i][1]);
+    assert.ok(Math.abs(mx - to[i][0]) < 1e-3, `control ${i} X mismatch: ${mx} vs ${to[i][0]}`);
+    assert.ok(Math.abs(my - to[i][1]) < 1e-3, `control ${i} Y mismatch: ${my} vs ${to[i][1]}`);
+  }
+
+  // Smooth monotonicity along horizontal midline y = 0
+  let prevX = -Infinity;
+  for (let s = -1; s <= 1.0001; s += 0.1) {
+    const [mx, my] = tps.map(s, 0);
+    assert.ok(Number.isFinite(mx) && Number.isFinite(my));
+    assert.ok(mx > prevX, `TPS non-monotonic at s=${s}: ${prevX} -> ${mx}`);
+    prevX = mx;
+  }
+});
+
+test('defringePartRgba removes white semi-transparent halo pixels around an opaque pink region while preserving alpha', () => {
+  const width = 16;
+  const height = 16;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  const setPx = (x: number, y: number, r: number, g: number, b: number, a: number) => {
+    const idx = (y * width + x) * 4;
+    rgba[idx] = r;
+    rgba[idx + 1] = g;
+    rgba[idx + 2] = b;
+    rgba[idx + 3] = a;
+  };
+
+  // Opaque pink core (6..9, 6..9)
+  for (let y = 6; y <= 9; y++) {
+    for (let x = 6; x <= 9; x++) {
+      setPx(x, y, 240, 140, 185, 255);
+    }
+  }
+  // White semi-transparent fringe ring right outside the pink core
+  setPx(5, 7, 255, 255, 255, 110);
+  setPx(10, 7, 252, 250, 255, 64);
+  setPx(7, 4, 255, 255, 255, 145); // 2px away from pink core
+
+  const origCopy = new Uint8ClampedArray(rgba);
+  const repaired = defringePartRgba(rgba, width, height);
+
+  // Must not mutate input buffer
+  assert.deepEqual(rgba, origCopy);
+
+  // Halo pixels must adopt the pink core RGB while preserving original alpha verbatim
+  for (const [x, y, expectedAlpha] of [
+    [5, 7, 110],
+    [10, 7, 64],
+    [7, 4, 145],
+  ] as const) {
+    const idx = (y * width + x) * 4;
+    assert.equal(repaired[idx], 240);
+    assert.equal(repaired[idx + 1], 140);
+    assert.equal(repaired[idx + 2], 185);
+    assert.equal(repaired[idx + 3], expectedAlpha);
+  }
+
+  // Opaque core pixels remain untouched
+  const coreIdx = (7 * width + 7) * 4;
+  assert.equal(repaired[coreIdx], 240);
+  assert.equal(repaired[coreIdx + 1], 140);
+  assert.equal(repaired[coreIdx + 2], 185);
+  assert.equal(repaired[coreIdx + 3], 255);
+
+  // repairDecomposedParts skips tiny fixtures (<128px)
+  const tinyPart: CubismPartSource = { id: 'hair', name: 'Hair', role: 'front_hair', zIndex: 70, rgba };
+  const skipped = repairDecomposedParts([tinyPart], width, height);
+  assert.equal(skipped[0].rgba, rgba);
+});
+
+test('continuous ±45° rig creates independent WarpEyeL, WarpEyeR, WarpMouth with affine-clean geometry and TPS head contour', () => {
+  const width = 160;
+  const height = 200;
+  const lm = normalizeLandmarks(undefined);
+
+  const makeOval = (cxNorm: number, cyNorm: number, rxNorm: number, ryNorm: number) => {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    const cx = cxNorm * width;
+    const cy = cyNorm * height;
+    const rx = rxNorm * width;
+    const ry = ryNorm * height;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const dx = (x - cx) / rx;
+        const dy = (y - cy) / ry;
+        if (dx * dx + dy * dy <= 1) {
+          const i = (y * width + x) * 4;
+          rgba[i] = 245;
+          rgba[i + 1] = 210;
+          rgba[i + 2] = 205;
+          rgba[i + 3] = 255;
+        }
+      }
+    }
+    return rgba;
+  };
+
+  const headRgba = makeOval(lm.headCenter.x, lm.headCenter.y, lm.faceRadius.rx * 1.15, lm.faceRadius.ry * 1.25);
+  const frontHairRgba = makeOval(lm.headCenter.x, lm.headCenter.y - lm.faceRadius.ry * 0.45, lm.faceRadius.rx * 1.35, lm.faceRadius.ry * 0.95);
+  const contour = extractHeadContour(headRgba, width, height, 24);
+  assert.equal(contour.length, 24);
+  // Chin is at index 0 (max Y) and moves toward +X first
+  const maxY = Math.max(...contour.map((p) => p[1]));
+  assert.ok(contour[0][1] >= maxY - 0.015, 'contour[0] must start at chin (max Y)');
+  assert.ok(contour[2][0] > contour[0][0], 'contour must travel toward +X first from chin');
+
+  const lockDepth = computeHairLockDepth(frontHairRgba, width, height, 24);
+  assert.equal(lockDepth.valid, true);
+  assert.ok(lockDepth.at(lm.headCenter.x, lm.headCenter.y - lm.faceRadius.ry * 1.3) < 0.15);
+  assert.ok(lockDepth.at(lm.headCenter.x, lm.headCenter.y + lm.faceRadius.ry * 0.4) > 0.85);
+
+  const parts: CubismPartSource[] = [
+    { id: 'back', name: 'Back', role: 'back_hair', zIndex: 10, rgba: makeOval(lm.headCenter.x, lm.headCenter.y, 0.2, 0.25) },
+    { id: 'body', name: 'Body', role: 'body', zIndex: 25, rgba: makeOval(0.5, 0.7, 0.2, 0.25) },
+    { id: 'head', name: 'Head', role: 'head_base', zIndex: 40, rgba: headRgba },
+    { id: 'eye_l', name: 'EyeL', role: 'eye_l', zIndex: 50, rgba: makeOval(lm.leftEye.x, lm.leftEye.y, 0.04, 0.025) },
+    { id: 'eye_r', name: 'EyeR', role: 'eye_r', zIndex: 51, rgba: makeOval(lm.rightEye.x, lm.rightEye.y, 0.04, 0.025) },
+    { id: 'eye_closed', name: 'Closed', role: 'eye_closed', zIndex: 54, rgba: makeOval(lm.headCenter.x, lm.leftEye.y, 0.12, 0.02) },
+    { id: 'mouth', name: 'Mouth', role: 'mouth', zIndex: 56, rgba: makeOval(lm.mouth.x, lm.mouth.y, 0.03, 0.015) },
+    { id: 'brows', name: 'Brows', role: 'eyebrows', zIndex: 58, rgba: makeOval(lm.headCenter.x, lm.leftBrow.y, 0.12, 0.015) },
+    { id: 'front', name: 'Front', role: 'front_hair', zIndex: 70, rgba: frontHairRgba },
+  ];
+
+  const layers = visibleLayers({ name: 'Volumetric45', width, height, landmarks: lm, parts, maxYawDeg: 45 }, lm);
+  const { tiles, size } = packAtlas(layers);
+  const rig = buildRuntimeRig(width, height, lm, tiles, size, { maxYawDeg: 45 });
+
+  const warpEyeLIdx = rig.warps.findIndex((w) => w.id === 'WarpEyeL');
+  const warpEyeRIdx = rig.warps.findIndex((w) => w.id === 'WarpEyeR');
+  const warpMouthIdx = rig.warps.findIndex((w) => w.id === 'WarpMouth');
+  assert.ok(warpEyeLIdx >= 0 && warpEyeRIdx >= 0 && warpMouthIdx >= 0);
+
+  // Verify independent warp parenting for eyes, closed lids, brows, and mouth
+  assert.equal(rig.meshes.find((m) => m.id.includes('_eye_l'))!.parent, warpEyeLIdx);
+  assert.equal(rig.meshes.find((m) => m.id.includes('_eye_r'))!.parent, warpEyeRIdx);
+  assert.equal(rig.meshes.find((m) => m.id.includes('_eye_closedR'))!.parent, warpEyeLIdx);
+  assert.equal(rig.meshes.find((m) => m.id.includes('_eye_closedL'))!.parent, warpEyeRIdx);
+  assert.equal(rig.meshes.find((m) => m.id.includes('_eyebrowsR'))!.parent, warpEyeLIdx);
+  assert.equal(rig.meshes.find((m) => m.id.includes('_eyebrowsL'))!.parent, warpEyeRIdx);
+  assert.equal(rig.meshes.find((m) => m.id.includes('_mouth'))!.parent, warpMouthIdx);
+
+  // Verify WarpEyeL, WarpEyeR, WarpMouth are strictly affine (constant step dx/dy, monotonic, non-folded) at all poses
+  for (const wIdx of [warpEyeLIdx, warpEyeRIdx, warpMouthIdx]) {
+    const warp = rig.warps[wIdx];
+    const stride = warp.columns + 1;
+    for (let fi = 0; fi < warp.frames.length; fi++) {
+      const f = warp.frames[fi];
+      const baseDx = f[2] - f[0];
+      const baseDy = f[stride * 2 + 1] - f[1];
+      assert.ok(baseDx > 0, `${warp.id} frame ${fi} must stay monotonic in X`);
+      assert.ok(baseDy > 0, `${warp.id} frame ${fi} must stay monotonic in Y`);
+      for (let r = 0; r < warp.rows; r++) {
+        for (let c = 0; c < warp.columns; c++) {
+          const i00 = (r * stride + c) * 2;
+          const i10 = (r * stride + c + 1) * 2;
+          const i01 = ((r + 1) * stride + c) * 2;
+          const dxX = f[i10] - f[i00];
+          const dxY = f[i10 + 1] - f[i00 + 1];
+          const dyX = f[i01] - f[i00];
+          const dyY = f[i01 + 1] - f[i00 + 1];
+          // Positive 2D cell area (non-folded) & exact affine linearity across cells
+          const area = dxX * dyY - dxY * dyX;
+          assert.ok(area > 0, `${warp.id} frame ${fi} cell (${c},${r}) folded (area=${area})`);
+          assert.ok(Math.abs(dxX - baseDx) < 1e-5, `${warp.id} must be pure affine along X`);
+          assert.ok(Math.abs(dyY - baseDy) < 1e-5, `${warp.id} must be pure affine along Y`);
+        }
+      }
+    }
+  }
 });

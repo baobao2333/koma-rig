@@ -4,6 +4,7 @@ import { normalizeLandmarks } from '../rigArchive';
 import { drawAtlasPage, packAtlas, visibleLayers } from './atlas';
 import { buildRuntimeRig } from './rig';
 import { writeMoc3 } from './moc3';
+import { repairDecomposedParts } from './repair';
 import { expandVolumetricSubparts } from './subparts';
 
 type EncodePng = (pixels: Uint8ClampedArray<ArrayBuffer>, size: number) => Promise<Uint8Array>;
@@ -47,7 +48,8 @@ export async function buildVtsPackage(input: CubismPackageInput, encodePng: Enco
   if (coords.some((v) => v < 0 || v > 1) || faceRadius.rx <= 0 || faceRadius.ry <= 0) {
     throw new Error('请检查头部和身体锚点后重新导出。');
   }
-  const expandedParts = expandVolumetricSubparts(input.parts, width, height, lm);
+  const repairedParts = repairDecomposedParts(input.parts, width, height);
+  const expandedParts = expandVolumetricSubparts(repairedParts, width, height, lm);
   const layers = visibleLayers({ ...input, parts: expandedParts }, lm);
   const { tiles, size, pages } = packAtlas(layers);
   const rig = buildRuntimeRig(width, height, lm, tiles, size, { maxYawDeg: input.maxYawDeg });

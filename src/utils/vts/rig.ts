@@ -1,6 +1,7 @@
 import type { AvatarLandmarks } from '../../types/rig';
 import type { Layer, Tile } from './atlas';
 import type { ArtMesh, Parameter, RuntimeRig, Warp } from './moc3';
+import { ThinPlateSpline2D, computeHairLockDepth, extractHeadContour, type Point2D } from './tps';
 
 const makeParam = (name: string, keys = [-1, 0, 1], initial = 0): Parameter => ({
   id: `Param${name}`, keys, initial,
@@ -139,6 +140,9 @@ interface WarpIndices {
   humanEarR: number;
   depthHead: number;
   depthFace: number;
+  eyeL: number;
+  eyeR: number;
+  mouth: number;
   nose3d: number;
   frontThickness: number;
   depthFront: number;
@@ -198,6 +202,9 @@ function buildWarps(
     humanEarR: -1,
     depthHead: -1,
     depthFace: -1,
+    eyeL: -1,
+    eyeR: -1,
+    mouth: -1,
     nose3d: -1,
     frontThickness: -1,
     depthFront: -1,
@@ -239,9 +246,41 @@ function buildWarps(
   // Unified coherent angular velocity tuned for compact, distortion-free 3/4 anime proportions (no long wheelbase!)
   const HEAD_YAW_GAIN = 0.62;
 
-  // 1. Back Hair Dome: Cohesive rear hemisphere of the SAME unified 3D head sphere!
-  // Keeps the outer crown silhouette seamlessly locked to front_hair (zero stair-step split / tearing),
-  // while the interior rear hair strands & nape subtly counter-shift to show true solid skull thickness.
+  // Extract real anime head silhouette contour for TPS face deformation & hair LockDepth map
+  const headBaseLayer = layers.find(
+    (l) => (l.view ?? 'front') === 'front' && !l.detached && l.part.role === 'head_base'
+  );
+  const headContour = headBaseLayer ? extractHeadContour(headBaseLayer.part.rgba, width, height, 24) : [];
+  const chinY = headContour.length >= 16 ? headContour[0][1] : headCenter.y + 0.92 * ry;
+
+  const frontHairLayer = layers.find(
+    (l) =>
+      (l.view ?? 'front') === 'front' &&
+      !l.detached &&
+      l.part.role === 'front_hair' &&
+      subpartKindOf(l) === null
+  );
+  const frontLockDepth = frontHairLayer
+    ? computeHairLockDepth(frontHairLayer.part.rgba, width, height, 24)
+    : null;
+
+  // Subtle chin-pivot roll lean (ROLL = 0.065 * yawRad * HEAD_YAW_GAIN) pivoting about (headCenter.x, chinY)
+  // applied cohesively across head warps so turns feel naturally organic like psd2live's HeadTurn.kt.
+  const applyChinLean = (px: number, py: number, th: number, weight = 1): Point => {
+    const roll = 0.065 * th * weight;
+    if (Math.abs(roll) < 1e-6) return [px, py];
+    const cosR = Math.cos(roll);
+    const sinR = Math.sin(roll);
+    const lx = px - headCenter.x;
+    const ly = py - chinY;
+    return [
+      headCenter.x + lx * cosR - (ly * sinR) / aspect,
+      chinY + ly * cosR + lx * sinR * aspect,
+    ];
+  };
+
+  // 1. Back Hair Dome: Restrained rear hemisphere (sway ~0.35, crown taper 0.3 -> 1.0, nod ~0.5)
+  // so back hair never tears away from the skull while revealing solid rounded rear volume on turns.
   indices.depthBack = warps.length;
   warps.push(
     makeWarp('WarpDepthBack', indices.headRoll, 22, 28, yawPitchAxes, (x, y, ax, ay) => {
@@ -256,19 +295,14 @@ function buildWarps(
       const dy = y - headCenter.y;
       const u = Math.max(-1.4, Math.min(1.4, dx / (rx * 1.28)));
       const v = Math.max(-1.5, Math.min(1.5, (dy + 0.35 * ry) / (ry * 1.35)));
-      // Gentle back-hemisphere depth: subtle at the top crown (so front+back crown form ONE smooth dome!)
-      // and fuller at the mid-back/nape (so turning reveals solid rounded rear hair volume without detaching!)
-      const crownBlend = ramp(v, -1.25, -0.15);
+      const crownTaper = 0.3 + 0.7 * ramp(v, -1.25, -0.1);
       const zBack = Math.sqrt(Math.max(0.08, 1 - Math.min(0.92, u * u * 0.55 + v * v * 0.35)));
-      // Leading far side tucks cleanly behind the far cheek; trailing side rounds smoothly without swelling wide!
-      const farSide = ramp(u * turnDir, 0.15, 0.95);
-      const farTuck = -turnDir * farSide * absSin * rx * 0.24;
-      const trailingSide = ramp(-u * turnDir, 0.2, 0.95);
-      const rearRound = -turnDir * trailingSide * crownBlend * absSin * rx * 0.08;
-      const counterShift = -rx * (0.12 + 0.18 * crownBlend) * zBack * sinT;
-      const nx = headCenter.x + dx * (1 - (1 - (0.86 + 0.14 * cosT)) * top) + (counterShift + farTuck + rearRound) * top;
-      const ny = headCenter.y + dy * (1 - (1 - Math.cos(ph)) * 0.16 * top) + 0.26 * ry * zBack * Math.sin(ph) * top;
-      return [nx, ny];
+      const farSide = ramp(u * turnDir, 0.2, 0.95);
+      const farTuck = -turnDir * farSide * absSin * rx * 0.18 * crownTaper;
+      const counterShift = -0.35 * rx * crownTaper * zBack * sinT;
+      const nx = headCenter.x + dx * (1 - (1 - (0.88 + 0.12 * cosT)) * top) + (counterShift + farTuck) * top;
+      const ny = headCenter.y + dy * (1 - (1 - Math.cos(ph)) * 0.14 * top) + 0.18 * ry * zBack * Math.sin(ph) * top;
+      return applyChinLean(nx, ny, th, top);
     })
   );
 
@@ -302,7 +336,7 @@ function buildWarps(
       const seatY = 0.05 * ry * Math.abs(sinT);
       const nx = headCenter.x + rotSockX + rlx;
       const ny = headCenter.y + sockY + seatY + rly + 0.2 * ry * Math.sin(ph) * (0.5 - 0.5 * depthNorm) - 0.04 * ry * depthNorm * Math.abs(sinT);
-      return [nx, ny];
+      return applyChinLean(nx, ny, th, 1);
     });
 
   if (layers.some((l) => subpartKindOf(l) === 'bunny_ear_l')) {
@@ -342,7 +376,7 @@ function buildWarps(
       const widthScale = isFar ? 0.62 + 0.38 * cosT : 0.9 + 0.1 * cosT;
       const nx = headCenter.x + sockX + shiftX + lx * (1 - (1 - widthScale) * (0.45 + 0.55 * rootFollow));
       const ny = y + 0.16 * ry * Math.sin(ph) * rootFollow;
-      return [nx, ny];
+      return applyChinLean(nx, ny, th, rootFollow);
     });
 
   if (layers.some((l) => l.part.role === 'twin_tail_l')) {
@@ -371,7 +405,7 @@ function buildWarps(
       const wScale = near ? 0.96 + 0.14 * Math.abs(sinT) : 0.45 + 0.55 * cosT;
       const nx = headCenter.x + rotSockX + lx * wScale;
       const ny = y + 0.18 * ry * Math.sin(ph);
-      return [nx, ny];
+      return applyChinLean(nx, ny, th, 1);
     });
 
   if (layers.some((l) => subpartKindOf(l) === 'human_ear_l')) {
@@ -383,69 +417,159 @@ function buildWarps(
     warps.push(makeHumanEarWarp('WarpHumanEarR', 1));
   }
 
-  // 5. Head Base: Core of the unified 3D head with natural gentle anime facial-plane curvature!
-  // Uses a wider frontal radius (1.40*rx) so the face reads as a real human/anime face rather than a rubber beachball.
+  // 5. Head Base: Contour Thin-Plate Spline face deformation when a real head silhouette is extracted
+  // (>= 16 points), preserving exact anime silhouette proportions with zero beachball curvature!
+  // Falls back smoothly to the analytical curve for tiny synthetic fixtures.
   indices.depthHead = warps.length;
-  warps.push(
-    makeWarp('WarpDepthHead', indices.headRoll, 28, 32, yawPitchAxes, (x, y, ax, ay) => {
+  if (headContour.length >= 16) {
+    const headCols = 28;
+    const headRows = 32;
+    let minContourV = Infinity;
+    let maxContourV = -Infinity;
+    const contourUV: Point2D[] = headContour.map(([cx, cy]) => {
+      const u = (cx - headCenter.x) / rx;
+      const v = (cy - headCenter.y) / ry;
+      if (v < minContourV) minContourV = v;
+      if (v > maxContourV) maxContourV = v;
+      return [u, v];
+    });
+    const spanV = Math.max(0.5, maxContourV - minContourV);
+    const stripVs = [0.16, 0.34, 0.52, 0.68, 0.84].map((t) => minContourV + t * spanV);
+
+    const headFrames = combinations(yawPitchAxes).map(([ax, ay]) => {
+      if (Math.abs(ax) < 1e-4 && Math.abs(ay) < 1e-4) {
+        return grid(headCols, headRows, (x, y) => [x, y]);
+      }
       const th = effYawRad(ax) * HEAD_YAW_GAIN;
       const ph = effPitchRad(ay);
       const sinT = Math.sin(th);
+      const cosT = Math.cos(th);
       const absSin = Math.abs(sinT);
       const turnDir = sinT >= 0 ? 1 : -1;
-      const top = 1 - ramp(y, neckY - 0.08 * ry, neckY + 0.85 * ry);
+      const sinP = Math.sin(ph);
+      const cosP = Math.cos(ph);
 
-      const dx = x - headCenter.x;
-      const dy = y - headCenter.y;
-      const uRaw = dx / (rx * 1.0);
-      const v = dy / (ry * 1.08);
+      const fromPts: Point2D[] = [];
+      const toPts: Point2D[] = [];
 
-      // Gentle anatomical front-plane curvature (1.55*rx radius -> crisp cute anime proportions, zero eye squash!)
-      const faceCurveR = rx * 1.55;
-      const { uOut } = projectSphericalU(dx / faceCurveR, th * 0.56, 1.46);
-      const projU = (uOut * faceCurveR) / rx;
+      // Contour ring: near outline opens early/gently, far outline curves smoothly inward, chin swings smoothly
+      for (let i = 0; i < contourUV.length; i++) {
+        const [u, v] = contourUV[i];
+        const side = u * turnDir;
+        const farW = ramp(side, 0.08, 0.78);
+        const nearW = ramp(-side, 0.08, 0.78);
+        const chinW = ramp(v, 0.52, 1.05) * Math.exp(-((u / 0.56) ** 2));
+        const crownW = ramp(-v, 0.45, 1.15);
+        const eyeLevel = Math.exp(-(((v + 0.12) / 0.28) ** 2));
+        const cheekLevel = Math.exp(-(((v - 0.34) / 0.28) ** 2));
 
-      // Anchor outer skull rim cohesively around headCenter so the head rotates cleanly over the neck
-      const silhouetteHold = ramp(Math.abs(uRaw), 0.62, 1.0);
-      const nearSide = uRaw * turnDir < 0 ? 1 : 0;
-      const baseU = nearSide
-        ? projU * (1 - silhouetteHold * 0.74) + uRaw * (silhouetteHold * 0.74)
-        : projU * (1 - silhouetteHold * 0.24) + (uRaw * (0.88 + 0.12 * Math.cos(th)) + 0.2 * sinT) * (silhouetteHold * 0.24);
-      let nx = headCenter.x + (uRaw * (1 - top) + baseU * top) * rx;
+        const nearDu = -turnDir * nearW * absSin * (0.04 * (1 - crownW) - 0.08 * crownW);
+        const farDu =
+          turnDir *
+          (-farW * (1 - cosT) * 0.45 +
+            farW * absSin * (-0.022 * eyeLevel + 0.028 * cheekLevel - 0.055 * crownW));
+        const chinDu = turnDir * chinW * absSin * 0.22;
+        const uTo = u + nearDu + farDu + chinDu;
+        const vTo =
+          v * (0.86 + 0.14 * cosP) -
+          0.14 * sinP * (1 - 0.45 * Math.min(1, u * u)) +
+          0.015 * farW * absSin * eyeLevel;
 
-      // Subtle, natural anime 3/4 contour (gentle eye-socket transition + soft cheek curve, zero rubbery dent!)
-      const farWeight = ramp(uRaw * turnDir, 0.44, 0.94);
-      const eyeSocketDip = Math.exp(-(((v + 0.14) / 0.26) ** 2));
-      const cheekPuff = Math.exp(-(((v - 0.34) / 0.26) ** 2));
-      const foreheadTuck = Math.exp(-(((v + 0.88) / 0.45) ** 2));
-      const contourDelta =
-        farWeight *
-        absSin *
-        rx *
-        (-0.032 * eyeSocketDip + 0.035 * cheekPuff - 0.06 * foreheadTuck);
+        fromPts.push([u, v]);
+        toPts.push([uTo, vTo]);
+      }
 
-      // Tuck hidden upper bald trailing forehead cleanly under the front hair dome
-      const nearUpperTuck = turnDir * ramp(-uRaw * turnDir, 0.25, 0.9) * (1 - ramp(v, -0.95, -0.3)) * absSin * rx * 0.1;
+      // Locked central nose-bridge strip: carries facial midline cleanly without rubbery curvature
+      for (const v of stripVs) {
+        const centerShiftU = 0.56 * sinT * (0.86 + 0.14 * Math.cos(v * 1.1));
+        const zMid = Math.sqrt(Math.max(0.3, 1 - 0.32 * v * v));
+        const vMidTo = v * (0.86 + 0.14 * cosP) - 0.34 * zMid * sinP;
+        fromPts.push([0, v]);
+        toPts.push([centerShiftU, vMidTo]);
+      }
 
-      // Subtle chin tip shift along the 3/4 centerline
-      const chinWeight = ramp(v, 0.55, 0.95) * Math.exp(-((uRaw / 0.52) ** 2));
-      const chinShift = turnDir * chinWeight * absSin * rx * 0.06;
+      const tps = new ThinPlateSpline2D(fromPts, toPts, 1e-3);
+      return grid(headCols, headRows, (x, y) => {
+        const top = 1 - ramp(y, neckY - 0.08 * ry, neckY + 0.85 * ry);
+        const u = (x - headCenter.x) / rx;
+        const v = (y - headCenter.y) / ry;
+        const dist = Math.hypot(u, v);
+        const outerFade = 1 - ramp(dist, 2.2, 3.6);
+        let nx = x;
+        let ny = y;
+        if (outerFade > 1e-4 && top > 1e-4) {
+          const [uOut, vOut] = tps.map(u, v);
+          const blend = top * outerFade;
+          nx = x + (uOut - u) * rx * blend;
+          ny = y + (vOut - v) * ry * blend;
+        }
+        return applyChinLean(nx, ny, th, top);
+      });
+    });
 
-      nx += (turnDir * contourDelta + nearUpperTuck + chinShift) * top;
+    warps.push({
+      id: 'WarpDepthHead',
+      parent: indices.headRoll,
+      columns: headCols,
+      rows: headRows,
+      axes: yawPitchAxes,
+      frames: headFrames,
+    });
+  } else {
+    warps.push(
+      makeWarp('WarpDepthHead', indices.headRoll, 28, 32, yawPitchAxes, (x, y, ax, ay) => {
+        const th = effYawRad(ax) * HEAD_YAW_GAIN;
+        const ph = effPitchRad(ay);
+        const sinT = Math.sin(th);
+        const absSin = Math.abs(sinT);
+        const turnDir = sinT >= 0 ? 1 : -1;
+        const top = 1 - ramp(y, neckY - 0.08 * ry, neckY + 0.85 * ry);
 
-      const r2 = Math.min(0.95, uRaw * uRaw * 0.48 + v * v * 0.42);
-      const zSurf = Math.sqrt(1 - r2);
-      const ny =
-        headCenter.y +
-        dy * (1 - (1 - Math.cos(ph)) * 0.14 * top) -
-        (0.3 * ry * zSurf * Math.sin(ph) - 0.012 * ry * farWeight * absSin * eyeSocketDip) * top;
+        const dx = x - headCenter.x;
+        const dy = y - headCenter.y;
+        const uRaw = dx / (rx * 1.0);
+        const v = dy / (ry * 1.08);
 
-      return [nx, ny];
-    })
-  );
+        const faceCurveR = rx * 1.55;
+        const { uOut } = projectSphericalU(dx / faceCurveR, th * 0.56, 1.46);
+        const projU = (uOut * faceCurveR) / rx;
 
-  // 6. Inner Facial Plane (Eyes, Brows, Mouth):
-  // Gentle 1.55*rx anatomical curvature so eyes & mouth stay crisp, cute, and distortion-free at ±45°!
+        const silhouetteHold = ramp(Math.abs(uRaw), 0.62, 1.0);
+        const nearSide = uRaw * turnDir < 0 ? 1 : 0;
+        const baseU = nearSide
+          ? projU * (1 - silhouetteHold * 0.74) + uRaw * (silhouetteHold * 0.74)
+          : projU * (1 - silhouetteHold * 0.24) + (uRaw * (0.88 + 0.12 * Math.cos(th)) + 0.2 * sinT) * (silhouetteHold * 0.24);
+        let nx = headCenter.x + (uRaw * (1 - top) + baseU * top) * rx;
+
+        const farWeight = ramp(uRaw * turnDir, 0.44, 0.94);
+        const eyeSocketDip = Math.exp(-(((v + 0.14) / 0.26) ** 2));
+        const cheekPuff = Math.exp(-(((v - 0.34) / 0.26) ** 2));
+        const foreheadTuck = Math.exp(-(((v + 0.88) / 0.45) ** 2));
+        const contourDelta =
+          farWeight *
+          absSin *
+          rx *
+          (-0.032 * eyeSocketDip + 0.035 * cheekPuff - 0.06 * foreheadTuck);
+
+        const nearUpperTuck = turnDir * ramp(-uRaw * turnDir, 0.25, 0.9) * (1 - ramp(v, -0.95, -0.3)) * absSin * rx * 0.1;
+        const chinWeight = ramp(v, 0.55, 0.95) * Math.exp(-((uRaw / 0.52) ** 2));
+        const chinShift = turnDir * chinWeight * absSin * rx * 0.06;
+
+        nx += (turnDir * contourDelta + nearUpperTuck + chinShift) * top;
+
+        const r2 = Math.min(0.95, uRaw * uRaw * 0.48 + v * v * 0.42);
+        const zSurf = Math.sqrt(1 - r2);
+        const ny =
+          headCenter.y +
+          dy * (1 - (1 - Math.cos(ph)) * 0.14 * top) -
+          (0.3 * ry * zSurf * Math.sin(ph) - 0.012 * ry * farWeight * absSin * eyeSocketDip) * top;
+
+        return applyChinLean(nx, ny, th, top);
+      })
+    );
+  }
+
+  // 6. Inner Facial Plane (used for hair_cast_shadow & general facial fallback):
   indices.depthFace = warps.length;
   warps.push(
     makeWarp('WarpDepthFace', indices.headRoll, 26, 30, yawPitchAxes, (x, y, ax, ay) => {
@@ -465,11 +589,54 @@ function buildWarps(
       const isNear = dx * sinT < 0;
       const vertPersp = 1 + (isNear ? 0.02 : -0.02) * Math.abs(sinT) * Math.min(1, Math.abs(dx / rx));
       const ny = headCenter.y + dy * (1 - (1 - Math.cos(ph) * vertPersp) * top) + pitchDrop * top;
-      return [nx, ny];
+      return applyChinLean(nx, ny, th, top);
     })
   );
 
-  // 7. Dedicated 3D Nose Proxy (matches gentle 1.55*rx facial curvature + subtle forward nose protrusion!)
+  // 6b. Independent Pure 2D Affine Warps for Eyes & Mouth (WarpEyeL, WarpEyeR, WarpMouth):
+  // Pure 2D affine translate + smooth near (~0.98) / far (~0.72) horizontal scale + subtle perspective
+  // shear + chin-pivot lean — NEVER non-linearly bends eye curves or mouth shapes!
+  const makeFacialAffineWarp = (
+    id: string,
+    anchorX: number,
+    anchorY: number,
+    sideSign: -1 | 0 | 1
+  ) =>
+    makeWarp(id, indices.headRoll, 8, 8, yawPitchAxes, (x, y, ax, ay) => {
+      const th = effYawRad(ax) * HEAD_YAW_GAIN;
+      const ph = effPitchRad(ay);
+      const sinT = Math.sin(th);
+      const cosT = Math.cos(th);
+      const sinP = Math.sin(ph);
+      const cosP = Math.cos(ph);
+
+      const u0 = (anchorX - headCenter.x) / rx;
+      const z0 = Math.sqrt(Math.max(0.28, 1 - 0.36 * u0 * u0));
+      const uRot = u0 * (0.2 + 0.8 * cosT) + 0.56 * z0 * sinT;
+
+      const scaleX = Math.max(0.56, 1 - 1.25 * (1 - cosT) - 0.28 * sideSign * sinT);
+      const scaleY = (1 - 0.05 * sideSign * sinT) * (0.9 + 0.1 * cosP);
+      const shearY = (0.09 * sinP - 0.032) * sinT * (sideSign === 0 ? 0.5 : 1) * aspect;
+
+      const axOut = headCenter.x + uRot * rx;
+      const pitchDrop = -0.34 * ry * z0 * sinP + 0.03 * ry * uRot * sinT * sinP;
+      const ayOut = anchorY + pitchDrop;
+
+      const lx = x - anchorX;
+      const ly = y - anchorY;
+      const mx = axOut + lx * scaleX;
+      const my = ayOut + ly * scaleY + lx * shearY;
+      return applyChinLean(mx, my, th, 1);
+    });
+
+  indices.eyeL = warps.length;
+  warps.push(makeFacialAffineWarp('WarpEyeL', lm.leftEye.x, lm.leftEye.y, -1));
+  indices.eyeR = warps.length;
+  warps.push(makeFacialAffineWarp('WarpEyeR', lm.rightEye.x, lm.rightEye.y, 1));
+  indices.mouth = warps.length;
+  warps.push(makeFacialAffineWarp('WarpMouth', lm.mouth.x, lm.mouth.y, 0));
+
+  // 7. Dedicated 3D Nose Proxy (matches TPS facial centerline + subtle forward nose protrusion!)
   if (layers.some((l) => subpartKindOf(l) === 'nose_l' || subpartKindOf(l) === 'nose_r')) {
     indices.nose3d = warps.length;
     warps.push(
@@ -480,58 +647,61 @@ function buildWarps(
         const cosT = Math.cos(th);
         const dx = x - headCenter.x;
         const dy = y - headCenter.y;
-        const faceCurveR = rx * 1.55;
-        const { uOut } = projectSphericalU(0, th * 0.68, 1.46);
-        const nx = headCenter.x + uOut * faceCurveR + dx * (0.8 + 0.2 * cosT);
-        const ny = headCenter.y + dy - 0.36 * ry * Math.sin(ph) + 0.015 * ry * Math.abs(sinT);
-        return [nx, ny];
+        const nx = headCenter.x + 0.61 * rx * sinT + dx * (0.82 + 0.18 * cosT);
+        const ny = headCenter.y + dy - 0.35 * ry * Math.sin(ph) + 0.012 * ry * Math.abs(sinT);
+        return applyChinLean(nx, ny, th, 1);
       })
     );
   }
 
-  // 8. Front Hair (Concentric Hair Shell + Commercial 3D Thickness Extrusion Shell!):
-  // Matched to the gentler 1.50*rx anatomical head curvature so bangs, shadow, and eyes glide in lockstep!
-  const makeFrontHairShell = (id: string, shellScale: number, yawMult: number) =>
+  // 8. Front Hair (LockDepth Continuous Hair Sheet + Commercial 3D Thickness Extrusion Shell!):
+  // Uses psd2live's LockDepth sheet (a + b*w + c*w^2 + e*lockDepth) with outer crown rim anchoring
+  // so hanging hair tips gently lead/lag roots with zero forehead shear and zero crown separation!
+  const makeFrontHairShell = (id: string, yawMult: number, tipLead: number) =>
     makeWarp(id, indices.headRoll, 28, 32, yawPitchAxes, (x, y, ax, ay) => {
       const th = effYawRad(ax) * HEAD_YAW_GAIN;
       const ph = effPitchRad(ay);
       const sinT = Math.sin(th);
+      const cosT = Math.cos(th);
       const absSin = Math.abs(sinT);
       const turnDir = sinT >= 0 ? 1 : -1;
       const top = 1 - ramp(y, neckY + 0.3 * ry, neckY + 2.3 * ry);
       const dx = x - headCenter.x;
       const dy = y - headCenter.y;
-      const uRaw = dx / (rx * 1.1);
+      const w = Math.max(-1.35, Math.min(1.35, dx / (rx * 1.15)));
       const v = dy / (ry * 1.18);
-      const curveR = rx * 1.5 * shellScale;
+      const lockDepth =
+        frontLockDepth && frontLockDepth.valid
+          ? frontLockDepth.at(x, y)
+          : ramp(y, headCenter.y - 1.3 * ry, headCenter.y + 1.05 * ry);
 
-      const { uOut, zOut } = projectSphericalU(dx / curveR, th * yawMult, 1.46);
-      const projDx = uOut * curveR;
+      const a = 0.62 * yawMult * sinT * rx;
+      const b = -0.24 * (1 - cosT) * rx;
+      const c = -0.32 * yawMult * sinT * rx;
+      const e = tipLead * sinT * rx;
+      const sheetShift = a + b * w + c * w * w + e * lockDepth;
 
-      // Pin the outer trailing hairline rim to the unified spherical dome so front_hair + back_hair stay ONE solid skull!
-      const trailingRim = ramp(-uRaw * turnDir, 0.2, 0.92);
-      const upperDome = 1 - ramp(v, -0.05, 0.72);
-      const rimPin = trailingRim * upperDome * 0.78;
-      const blendedDx = projDx * (1 - rimPin) + dx * rimPin;
+      const trailingRim = ramp(-w * turnDir, 0.22, 0.95);
+      const upperDome = 1 - ramp(v, -0.05, 0.7);
+      const crownTop = (1 - ramp(v, -1.28, -0.2)) * (1 - lockDepth);
+      const rimPin = Math.min(0.82, Math.max(trailingRim * upperDome * 0.76, crownTop * 0.55));
+      const finalDx = dx + sheetShift * (1 - rimPin);
 
-      // Keep the far hanging side-lock hugging the sculpted far cheek smoothly without kinking or floating
-      const farCheekLock = ramp(uRaw * turnDir, 0.42, 0.95) * ramp(v, -0.05, 0.55);
-      const cheekHug = -turnDir * farCheekLock * absSin * rx * 0.08;
-
-      const nx = headCenter.x + (dx * (1 - top) + blendedDx * top) + cheekHug * top;
+      const nx = headCenter.x + (dx * (1 - top) + finalDx * top);
+      const zFront = Math.max(0.25, 1 - 0.32 * w * w);
       const ny =
         headCenter.y +
-        dy * (1 - (1 - Math.cos(ph)) * 0.16 * top) -
-        0.36 * ry * Math.max(0.2, zOut) * Math.sin(ph) * top;
-      return [nx, ny];
+        dy * (1 - (1 - Math.cos(ph)) * 0.14 * top) -
+        (0.34 + 0.06 * lockDepth) * ry * zFront * Math.sin(ph) * top;
+      return applyChinLean(nx, ny, th, top);
     });
 
   if (layers.some((l) => subpartKindOf(l) === 'hair_thickness')) {
     indices.frontThickness = warps.length;
-    warps.push(makeFrontHairShell('WarpFrontThickness', 0.97, 0.58));
+    warps.push(makeFrontHairShell('WarpFrontThickness', 0.86, 0.04));
   }
   indices.depthFront = warps.length;
-  warps.push(makeFrontHairShell('WarpDepthFront', 1.02, 0.67));
+  warps.push(makeFrontHairShell('WarpDepthFront', 1.0, 0.07));
 
   // 9. Floating Crown Halo: Orbits smoothly right above the unified 3D head center!
   if (layers.some((l) => subpartKindOf(l) === 'halo')) {
@@ -549,7 +719,7 @@ function buildWarps(
         const horizScale = 0.58 + 0.42 * cosT;
         const nx = haloX + 0.16 * rx * sinT + lx * horizScale;
         const ny = haloY + ly * (0.94 + 0.06 * cosT) - 0.18 * ry * Math.sin(ph) + lx * sinT * 0.05;
-        return [nx, ny];
+        return applyChinLean(nx, ny, th, 1);
       })
     );
   }
@@ -621,6 +791,11 @@ function parentWarpFor(layer: Layer, indices: WarpIndices): number {
   if (role === 'twin_tail_l' && indices.twinTailL >= 0) return indices.twinTailL;
   if (role === 'twin_tail_r' && indices.twinTailR >= 0) return indices.twinTailR;
   if (role === 'head_base') return indices.depthHead;
+  if ((role === 'eye_l' || role === 'eye_l_pupil') && indices.eyeL >= 0) return indices.eyeL;
+  if ((role === 'eye_r' || role === 'eye_r_pupil') && indices.eyeR >= 0) return indices.eyeR;
+  if ((role === 'eye_closed' || role === 'eyebrows') && layer.side === 'R' && indices.eyeL >= 0) return indices.eyeL;
+  if ((role === 'eye_closed' || role === 'eyebrows') && layer.side === 'L' && indices.eyeR >= 0) return indices.eyeR;
+  if ((role === 'mouth' || role === 'mouth_open') && indices.mouth >= 0) return indices.mouth;
   if (role === 'front_hair' || role === 'accessory') return indices.depthFront;
   return indices.depthFace;
 }
