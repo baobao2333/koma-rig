@@ -1,6 +1,6 @@
 import { DEFAULT_IMAGEGEN_HTTP_BASE_URL, DEFAULT_IMAGEGEN_MODEL } from '../../server/codexImageGenHttp.js';
 import type { GenerateCharacterRequest, ImageGenConnectionResult, ImageGenHealth, ImageGenMode } from '../../server/codexImageGenHttp.js';
-import type { AvatarLandmarks, DecomposeProgressEvent, PartRole, RigPart } from '../types/rig';
+import type { AvatarLandmarks, DecomposeProgressEvent, PartRole, RectNorm, RigPart } from '../types/rig';
 
 export type ApiProviderMode = 'relay' | 'google';
 
@@ -9,6 +9,7 @@ export interface ApiConnectionConfig {
   apiKey: string;
   baseUrl: string;
   imageModel: string;
+  layerModel: string;
   visionModel: string;
 }
 
@@ -16,6 +17,7 @@ export interface RelayProfile {
   apiKey: string;
   baseUrl: string;
   imageModel: string;
+  layerModel: string;
   visionModel: string;
 }
 
@@ -53,12 +55,14 @@ export const RELAY_PRESETS = [
   {
     label: 'VibeShell（默认）',
     baseUrl: 'https://vibeshell.ai/v1',
+    layerModel: 'google/nano-banana-3-layer-decomposition',
     imageModel: 'google/gemini-nano-banana-3',
     visionModel: 'google/gemini-3.8-flash',
   },
   {
     label: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
+    layerModel: '',
     imageModel: 'google/gemini-nano-banana-3',
     visionModel: 'google/gemini-3.8-flash',
   },
@@ -70,6 +74,7 @@ export const PROVIDER_DEFAULTS: Record<
     label: string;
     shortLabel: string;
     baseUrl: string;
+    layerModel: string;
     imageModel: string;
     visionModel: string;
     keyUrl: string;
@@ -83,18 +88,20 @@ export const PROVIDER_DEFAULTS: Record<
     label: '第三方中转（兼容 OpenRouter）',
     shortLabel: '第三方中转',
     baseUrl: 'https://vibeshell.ai/v1',
+    layerModel: 'google/nano-banana-3-layer-decomposition',
     imageModel: 'google/gemini-nano-banana-3',
     visionModel: 'google/gemini-3.8-flash',
     keyUrl: 'https://vibeshell.ai/relay/',
     keyUrlLabel: '获取 VibeShell Key',
     keyPlaceholder: 'sk-vs-... 或 sk-or-v1-...',
     baseUrlPlaceholder: 'https://vibeshell.ai/v1',
-    desc: '默认接入 VibeShell 中转站（https://vibeshell.ai/v1），完全兼容 OpenRouter 及标准 OpenAI 图像/对话协议（/v1/images/generations 与 /v1/chat/completions），国内访问更稳。',
+    desc: '默认接入 VibeShell 中转站（https://vibeshell.ai/v1），使用 google/nano-banana-3-layer-decomposition 进行原生多图层拆解，配合 google/gemini-nano-banana-3 完成表情差分与单部件重绘（立绘生成与透明抠图前处理由 codex-imagegen 负责）；也兼容 OpenRouter 及其他中转站。',
   },
   google: {
     label: 'Google 官方 Gemini API',
     shortLabel: 'Google官方',
     baseUrl: 'https://generativelanguage.googleapis.com',
+    layerModel: '',
     imageModel: 'gemini-nano-banana-3',
     visionModel: 'gemini-3.8-flash',
     keyUrl: 'https://aistudio.google.com/apikey',
@@ -116,6 +123,7 @@ export function getDefaultProfiles(imageGenMode: ImageGenMode = 'codex-cli'): St
     relay: {
       apiKey: '',
       baseUrl: PROVIDER_DEFAULTS.relay.baseUrl,
+      layerModel: PROVIDER_DEFAULTS.relay.layerModel,
       imageModel: PROVIDER_DEFAULTS.relay.imageModel,
       visionModel: PROVIDER_DEFAULTS.relay.visionModel,
     },
@@ -142,11 +150,18 @@ function parseStoredObject<T>(raw?: string | null): T | undefined {
 function normalizeProfiles(parsed: Partial<StoredApiProfiles>, defaultMode?: ImageGenMode): StoredApiProfiles {
   const defaults = getDefaultProfiles(defaultMode);
   const field = (value: unknown, fallback = '') => typeof value === 'string' ? value.trim() || fallback : fallback;
+  const relayBaseUrl = field(parsed.relay?.baseUrl, defaults.relay.baseUrl);
+  const relayLayerModel = typeof parsed.relay?.layerModel === 'string'
+    ? parsed.relay.layerModel.trim()
+    : relayBaseUrl.includes('vibeshell.ai')
+    ? defaults.relay.layerModel
+    : '';
   return {
     activeProvider: parsed.activeProvider === 'google' ? 'google' : 'relay',
     relay: {
       apiKey: field(parsed.relay?.apiKey),
-      baseUrl: field(parsed.relay?.baseUrl, defaults.relay.baseUrl),
+      baseUrl: relayBaseUrl,
+      layerModel: relayLayerModel,
       imageModel: field(parsed.relay?.imageModel, defaults.relay.imageModel),
       visionModel: field(parsed.relay?.visionModel, defaults.relay.visionModel),
     },
@@ -221,6 +236,7 @@ export function getActiveApiConfig(profiles?: StoredApiProfiles): ApiConnectionC
       provider: 'google',
       apiKey: p.google.apiKey,
       baseUrl: PROVIDER_DEFAULTS.google.baseUrl,
+      layerModel: '',
       imageModel: p.google.imageModel,
       visionModel: p.google.visionModel,
     };
@@ -229,6 +245,7 @@ export function getActiveApiConfig(profiles?: StoredApiProfiles): ApiConnectionC
     provider: 'relay',
     apiKey: p.relay.apiKey,
     baseUrl: p.relay.baseUrl,
+    layerModel: p.relay.layerModel ?? '',
     imageModel: p.relay.imageModel,
     visionModel: p.relay.visionModel,
   };
@@ -248,6 +265,7 @@ function buildHeaders(override?: ApiConnectionConfig, imageGenOverride?: ImageGe
   };
   if (cfg.apiKey.trim()) headers['x-api-key'] = cfg.apiKey.trim();
   if (cfg.baseUrl.trim()) headers['x-api-base-url'] = cfg.baseUrl.trim();
+  if (cfg.layerModel?.trim()) headers['x-layer-model'] = cfg.layerModel.trim();
   if (cfg.imageModel.trim()) headers['x-image-model'] = cfg.imageModel.trim();
   if (cfg.visionModel.trim()) headers['x-vision-model'] = cfg.visionModel.trim();
 
@@ -270,6 +288,7 @@ export interface HealthResponse {
   ok: boolean;
   provider: ApiProviderMode;
   model: string;
+  layerModel?: string | null;
   visionModel: string;
   hasServerKey: boolean;
   hasKey: boolean;
@@ -286,6 +305,7 @@ export async function testConnectionApi(cfg: ApiConnectionConfig): Promise<{
   ok: boolean;
   provider: ApiProviderMode;
   imageModel: string;
+  layerModel?: string | null;
   visionModel: string;
   latencyMs: number;
   message: string;
@@ -339,16 +359,80 @@ async function ensureImageDataUrl(url: string): Promise<string> {
   });
 }
 
+export async function removeBackgroundApi(
+  payload: {
+    imageUrl: string;
+    imageSize?: '1K' | '2K';
+  },
+  signal?: AbortSignal
+): Promise<{ imageUrl: string }> {
+  const encodedImageUrl = await ensureImageDataUrl(payload.imageUrl);
+  const res = await fetch('/api/remove-background', {
+    method: 'POST',
+    headers: buildHeaders(),
+    body: JSON.stringify({ ...payload, imageUrl: encodedImageUrl }),
+    signal,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || '透明抠图失败');
+  }
+  return data;
+}
+
+export async function detectLandmarksApi(
+  payload: { imageUrl: string },
+  signal?: AbortSignal
+): Promise<{
+  landmarks: AvatarLandmarks;
+  hasTwinTails: boolean;
+  hasLongBackHair: boolean;
+  isFallback?: boolean;
+}> {
+  const encodedImageUrl = await ensureImageDataUrl(payload.imageUrl);
+  const res = await fetch('/api/detect-landmarks', {
+    method: 'POST',
+    headers: buildHeaders(),
+    body: JSON.stringify({ imageUrl: encodedImageUrl }),
+    signal,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || '锚点检测失败');
+  }
+  return data;
+}
+
 export async function decomposeCharacterStreamApi(
   payload: {
     imageUrl: string;
     mode: 'native-layered' | 'full-parts';
     imageSize?: '1K' | '2K';
     removeBgFirst?: boolean;
+    aspectRatio?: string;
+    precomputedLandmarks?: AvatarLandmarks;
+    precomputedHasTwinTails?: boolean;
+    headRoi?: {
+      imageUrl: string;
+      box: RectNorm;
+      landmarks?: AvatarLandmarks;
+    };
   },
-  onEvent: (ev: DecomposeProgressEvent & { parts?: RigPart[]; cleanSourceUrl?: string }) => void,
+  onEvent: (
+    ev: DecomposeProgressEvent & {
+      parts?: RigPart[];
+      cleanSourceUrl?: string;
+      roiBox?: RectNorm;
+      partRoiBoxes?: Record<string, RectNorm>;
+    }
+  ) => void,
   signal?: AbortSignal
-): Promise<{ parts: RigPart[]; landmarks: AvatarLandmarks; cleanSourceUrl: string }> {
+): Promise<{
+  parts: RigPart[];
+  landmarks: AvatarLandmarks;
+  cleanSourceUrl: string;
+  partRoiBoxes?: Record<string, RectNorm>;
+}> {
   const encodedImageUrl = await ensureImageDataUrl(payload.imageUrl);
   const res = await fetch('/api/decompose', {
     method: 'POST',
@@ -369,7 +453,12 @@ export async function decomposeCharacterStreamApi(
 
   const decoder = new TextDecoder();
   let buffer = '';
-  let finalResult: { parts: RigPart[]; landmarks: AvatarLandmarks; cleanSourceUrl: string } | null = null;
+  let finalResult: {
+    parts: RigPart[];
+    landmarks: AvatarLandmarks;
+    cleanSourceUrl: string;
+    partRoiBoxes?: Record<string, RectNorm>;
+  } | null = null;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -390,8 +479,13 @@ export async function decomposeCharacterStreamApi(
       if (ev.stage === 'error' || ev.error) {
         throw new Error(ev.error || 'Nano Banana 3 拆件出错');
       }
-      if (ev.stage === 'complete' && ev.parts && ev.landmarks && ev.cleanSourceUrl) {
-        finalResult = { parts: ev.parts, landmarks: ev.landmarks, cleanSourceUrl: ev.cleanSourceUrl };
+      if (ev.stage === 'complete' && ev.parts && ev.landmarks) {
+        finalResult = {
+          parts: ev.parts,
+          landmarks: ev.landmarks,
+          cleanSourceUrl: ev.cleanSourceUrl || payload.imageUrl,
+          partRoiBoxes: ev.partRoiBoxes,
+        };
       }
     }
   }
@@ -402,18 +496,23 @@ export async function decomposeCharacterStreamApi(
   return finalResult;
 }
 
-export async function regeneratePartApi(payload: {
-  sourceImageUrl: string;
-  role: PartRole;
-  landmarks: AvatarLandmarks;
-  customInstruction?: string;
-  imageSize?: '1K' | '2K';
-}): Promise<{ part: RigPart }> {
+export async function regeneratePartApi(
+  payload: {
+    sourceImageUrl: string;
+    role: PartRole;
+    landmarks: AvatarLandmarks;
+    customInstruction?: string;
+    imageSize?: '1K' | '2K';
+    aspectRatio?: string;
+  },
+  signal?: AbortSignal
+): Promise<{ part: RigPart }> {
   const encodedSourceUrl = await ensureImageDataUrl(payload.sourceImageUrl);
   const res = await fetch('/api/regenerate-part', {
     method: 'POST',
     headers: buildHeaders(),
     body: JSON.stringify({ ...payload, sourceImageUrl: encodedSourceUrl }),
+    signal,
   });
   const data = await res.json();
   if (!res.ok) {

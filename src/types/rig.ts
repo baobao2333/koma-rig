@@ -89,6 +89,7 @@ export interface RigPart {
   followHead: number; // 0 = body space, 1 = full head space
   source: 'nano-banana-3' | 'local-smart' | 'preset';
   promptHint?: string;
+  alignmentWarning?: string;
 }
 
 export interface AvatarModel {
@@ -109,6 +110,7 @@ export type MotionId = 'nod' | 'tilt' | 'talk' | 'breeze' | 'bounce';
 export type StageBackground = 'paper' | 'grid' | 'chroma' | 'ink';
 
 export interface ViewerSettings {
+  autoIdle: boolean;
   dragFollow: boolean;
   autoBlink: boolean;
   autoBreath: boolean;
@@ -155,4 +157,32 @@ export interface MocapFrame {
   timestamp: number;
   source: 'webcam' | 'vmc' | 'custom';
   params: Partial<RigParams>;
+}
+
+export type HistorySourceType = 'created' | 'imported' | 'preset';
+
+export interface HistoryRecordMeta {
+  id: string;
+  name: string;
+  thumbnailUrl: string;
+  width: number;
+  height: number;
+  partCount: number;
+  createdWith: AvatarModel['createdWith'];
+  createdAt: number;
+  updatedAt: number;
+  modelNote?: string;
+  sizeBytes: number;
+  sourceType: HistorySourceType;
+}
+
+export interface UploadDraftRecord {
+  id: string;
+  name: string;
+  imageUrl: string;
+  thumbnailUrl: string;
+  width: number;
+  height: number;
+  createdAt: number;
+  sizeBytes: number;
 }

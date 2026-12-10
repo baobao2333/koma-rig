@@ -34,6 +34,7 @@ export interface WorkerEnv {
   OPENROUTER_API_KEY?: string;
   GEMINI_API_KEY?: string;
   IMAGE_MODEL?: string;
+  LAYER_MODEL?: string;
   VISION_MODEL?: string;
   IMAGEGEN_MODE?: string;
   IMAGEGEN_BASE_URL?: string;
@@ -54,7 +55,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Content-Type, x-api-provider, x-api-key, x-gemini-api-key, x-api-base-url, x-image-model, x-vision-model, ' +
+    'Content-Type, x-api-provider, x-api-key, x-gemini-api-key, x-api-base-url, x-image-model, x-layer-model, x-vision-model, ' +
     'x-imagegen-mode, x-imagegen-api-key, x-imagegen-base-url, x-imagegen-model, x-imagegen-cli-model',
 };
 
@@ -108,6 +109,12 @@ function resolveProviderConfig(
     env.IMAGE_MODEL?.trim() ||
     undefined;
 
+  const layerModel =
+    bodyOverride?.layerModel?.trim() ||
+    request.headers.get('x-layer-model')?.trim() ||
+    env.LAYER_MODEL?.trim() ||
+    undefined;
+
   const visionModel =
     bodyOverride?.visionModel?.trim() ||
     request.headers.get('x-vision-model')?.trim() ||
@@ -119,6 +126,7 @@ function resolveProviderConfig(
     apiKey: headerKey || envKey,
     baseUrl,
     imageModel,
+    layerModel,
     visionModel,
   };
 }
@@ -188,6 +196,7 @@ export default {
           runtime: 'cloudflare-workers',
           provider: cfg.provider,
           model: resolved.imageModel,
+          layerModel: resolved.layerModel,
           visionModel: resolved.visionModel,
           hasServerKey,
           hasKey: Boolean(cfg.apiKey),
@@ -303,6 +312,10 @@ export default {
         mode = 'native-layered',
         imageSize = '1K',
         removeBgFirst = false,
+        aspectRatio,
+        precomputedLandmarks,
+        precomputedHasTwinTails,
+        headRoi,
       } = body;
       if (!imageUrl || typeof imageUrl !== 'string') {
         return jsonResponse({ error: '缺少源角色图片。' }, 400);
@@ -320,11 +333,28 @@ export default {
       const disconnected = new AbortController();
       const signal = AbortSignal.any([request.signal, disconnected.signal]);
       const encoder = new TextEncoder();
+      let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+      let streamClosed = false;
+      const stopKeepalive = () => {
+        if (keepaliveTimer !== undefined) {
+          clearInterval(keepaliveTimer);
+          keepaliveTimer = undefined;
+        }
+      };
       const readable = new ReadableStream<Uint8Array>({
         start(stream) {
           const sendEvent = (payload: Record<string, unknown>) => {
-            if (!signal.aborted) stream.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            if (!signal.aborted && !streamClosed) {
+              stream.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            }
           };
+          keepaliveTimer = setInterval(() => {
+            if (signal.aborted || streamClosed) {
+              stopKeepalive();
+              return;
+            }
+            stream.enqueue(encoder.encode(': keepalive\n\n'));
+          }, 15_000);
           const pipelineTask = async () => {
             try {
               signal.throwIfAborted();
@@ -337,8 +367,27 @@ export default {
                 sendEvent({ step: 0, totalSteps, stage: 'clean_source', message: '透明背景预处理完成', cleanSourceUrl: workingImage });
               }
 
-              const result = await decomposeCharacterPipeline(cfg, workingImage, { mode, imageSize }, sendEvent);
-              sendEvent({ stage: 'complete', done: true, ...result });
+              const result = await decomposeCharacterPipeline(
+                cfg,
+                workingImage,
+                {
+                  mode,
+                  imageSize,
+                  aspectRatio,
+                  precomputedLandmarks,
+                  precomputedHasTwinTails,
+                  headRoi,
+                },
+                sendEvent
+              );
+              sendEvent({
+                stage: 'complete',
+                done: true,
+                parts: result.parts,
+                landmarks: result.landmarks,
+                cleanSourceUrl: result.cleanSourceUrl,
+                partRoiBoxes: result.partRoiBoxes,
+              });
             } catch (err) {
               if (!signal.aborted) {
                 const error = formatUpstreamError(err, 'Nano Banana 3 拆件过程中出现错误。');
@@ -346,12 +395,20 @@ export default {
                 sendEvent({ stage: 'error', error });
               }
             } finally {
-              if (!disconnected.signal.aborted) stream.close();
+              stopKeepalive();
+              if (!disconnected.signal.aborted && !streamClosed) {
+                streamClosed = true;
+                stream.close();
+              }
             }
           };
           ctx.waitUntil(pipelineTask());
         },
-        cancel() { disconnected.abort(); },
+        cancel() {
+          streamClosed = true;
+          stopKeepalive();
+          disconnected.abort();
+        },
       });
 
       return new Response(readable, {
@@ -377,6 +434,7 @@ export default {
         landmarks,
         customInstruction,
         imageSize = '1K',
+        aspectRatio,
       } = body;
       if (!sourceImageUrl || !role || !landmarks) {
         return jsonResponse({ error: '缺少重绘部件所需参数。' }, 400);
@@ -389,7 +447,8 @@ export default {
           role,
           landmarks,
           customInstruction,
-          imageSize
+          imageSize,
+          aspectRatio
         );
         return jsonResponse({ part });
       } catch (err: any) {

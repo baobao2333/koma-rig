@@ -13,7 +13,7 @@
 [![Gemini](https://img.shields.io/badge/Model-Gemini_Nano_Banana_3-4285F4?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](./LICENSE)
 
-**在线体验（Live Demo）**：[https://koma.vibeshell.ai](https://koma.vibeshell.ai)
+**在线体验（Live Demo）**：[https://koma.vibeshell.ai](https://koma.vibeshell.ai) ｜ **实时演示视频（Demo Video）**：[观看「哥特双马尾少女」完整演示 (MP4)](https://file.vibeshell.ai/f/15/5lL9WRS.mp4)
 
 <br />
 
@@ -29,7 +29,7 @@
 
 上传一张静态 2D 角色插画，或用 **codex-imagegen** 生成透明底立绘。codex-imagegen 也负责可选的透明抠图前处理；随后 **Gemini Nano Banana 3** 负责锚点识别、RGBA 图层拆件、闭眼 / 张嘴差分与单部件重绘。拆好的图层由浏览器中的实时网格变形与弹簧物理引擎驱动，可一键导出结构化绑骨资产包。
 
-> **免 API Key 即可体验**：内置由 Nano Banana 3 精细拆解的 10 层透明 RGBA 示例模型「星花·百合礼服」以及本地轮廓快速拆件引擎，打开即可体验追踪、表情、物理摇晃与网格校准。
+> **免 API Key 即可体验**：内置由 Nano Banana 3 精细拆解的 12 层透明 RGBA 示例模型 **「哥特双马尾少女」** 以及本地轮廓快速拆件引擎，打开即可体验三轴头部追踪、双马尾弹簧物理、表情/口型差分与网格锚点校准。
 
 ---
 
@@ -37,10 +37,9 @@
 
 * **AI 角色生成与智能拆件**
   * 支持本地上传 / 拖拽 / 剪贴板粘贴（`Ctrl+V` / `⌘V`）人物立绘，或通过 codex-imagegen 直接生成透明底角色。
-  * 提供三种拆件模式：
-    1. **Nano Banana 3 原生多层拆解**（推荐·极速）：自动拆分后发、身体、脸部、前刘海及闭眼/张嘴差分。
-    2. **Nano Banana 3 精细全部件逐层拆解**（高精度·11 层）：像素 1:1 对齐并自动补全遮挡区域。
-    3. **本地轮廓快速拆件**（免 API Key）：纯前端快速识别角色轮廓与颈部位置并绑定基础物理摆动。
+  * 提供两种拆件模式：
+    1. **Nano Banana 3 自动拆件（12 层完整 Live2D，推荐）**：并行调用 `nano-banana-3-layer-decomposition` 拆分全身结构与 1:1 头部精细五官 + 闭眼/张嘴差分，并自动校验像素对齐。
+    2. **本地轮廓快速拆件（免 API Key）**：纯前端快速识别角色轮廓与颈部位置并绑定基础物理摆动。
 * **实时 2.5D 网格变形与物理驱动舞台**
   * 头部三轴转动（`AngleX / AngleY / AngleZ`）、视线追踪、自动眨眼、自然呼吸、鼠标拖拽跟随与点击跳跃回弹。
   * 弹簧摆动物理引擎（双马尾/长发惯性、微风扰动、躯干重心与晃动）。
@@ -50,12 +49,16 @@
   * 实时显示每个部件的变形网格（Mesh Wireframe），支持悬停图层高亮对应网格。
   * 交互式拖拽校准双眼、头部中心、嘴部、颈部枢纽、左右发根与胸部物理点。
   * 支持单部件显隐控制、深度/层级查看，以及调用 AI 对单个部件进行定向重绘修复。
-* **标准资产包导出**
-  * 一键导出 `.zip` 资产包，包含完整 `rig.model.json`（层级、深度、轴心、锚点、网格密度）与所有按 `zIndex` 排序的透明 RGBA PNG 部件。
+* **本地历史记录与标准资产包导入 / 导出**
+  * 内置浏览器 IndexedDB 持久化历史记录，上传的原图与拆解/导入的角色会自动保存，**刷新页面后自动恢复**，支持一键切换、搜索、行内重命名与删除。
+  * 支持导出单角色 `.zip` 资产包（`rig.model.json` + `source.png` + 全部透明 RGBA PNG 部件）、**兼容 Krita / Photoshop 的多图层 `.psd`**（保留图层顺序、透明通道与中文图层名）以及一键打包 **导出全部历史备份**（`komarig_history_*.zip`）。
+  * 支持通过顶部「导入」按钮或直接拖拽 `.zip` 资产包 / 批量历史备份包快速导入并自动入库。
 
 ---
 
-## 界面预览
+## 界面预览 & 演示视频
+
+> **演示视频（1280×800 · 30fps）**：[点击观看「哥特双马尾少女」实时追踪、表情、物理与网格演示](https://file.vibeshell.ai/f/15/5lL9WRS.mp4)
 
 <table>
   <tr>
@@ -114,7 +117,7 @@ cp .env.example .env
 
 - **生图**：`IMAGEGEN_MODE`（`codex-cli` / `http`）、`IMAGEGEN_BASE_URL`（默认 `https://api.openai.com/v1`）、`IMAGEGEN_API_KEY`（或 `OPENAI_API_KEY`）、`IMAGEGEN_MODEL`（默认 `codex-imagegen`）。服务端生图 Key 仅用于服务端配置的 Base URL。
 - **本机 CLI**：可用 `CODEX_BIN`、`CODEX_HOME`、`CODEX_MODEL` 覆盖路径与默认模型；`CODEX_IMAGEGEN_MAX_CONCURRENCY`、`CODEX_IMAGEGEN_TIMEOUT_MS` 控制并发数（默认 2）和单次超时（默认 240 秒）。
-- **后处理**：`API_PROVIDER`（`relay` / `google`）、`API_BASE_URL`、`RELAY_API_KEY`（或 `OPENROUTER_API_KEY`）、`GEMINI_API_KEY`、`IMAGE_MODEL`、`VISION_MODEL`。
+- **后处理**：`API_PROVIDER`（`relay` / `google`）、`API_BASE_URL`、`RELAY_API_KEY`（或 `OPENROUTER_API_KEY`）、`GEMINI_API_KEY`、`LAYER_MODEL`（多图层拆解专用模型，VibeShell 默认 `google/nano-banana-3-layer-decomposition`）、`IMAGE_MODEL`、`VISION_MODEL`。
 
 ### 3. 启动开发服务器
 
@@ -154,9 +157,9 @@ npx wrangler secret put RELAY_API_KEY # 或 GEMINI_API_KEY
 
 ---
 
-## 导出资产包格式
+## 导入与导出资产包格式
 
-点击右上角 **「导出部件」** 后，将生成一个 `<角色名>_parts.zip` 压缩包：
+点击右上角 **「导出」** 后，将生成一个 `<角色名>_parts.zip` 压缩包；点击 **「导入」** 或直接拖拽 `.zip` 到历史记录抽屉即可原样恢复（同时支持历史记录批量备份包 `komarig_history_*.zip`）：
 
 ```text
 <avatar_name>_parts.zip
@@ -179,7 +182,7 @@ npx wrangler secret put RELAY_API_KEY # 或 GEMINI_API_KEY
 ```text
 koma-rig/
 ├── docs/screenshots/          # README 展示截图
-├── public/presets/lily/       # 内置 15 层 Nano Banana 3 精细预拆件演示角色素材
+├── public/presets/gothic/     # 内置「哥特双马尾少女」12 层 Nano Banana 3 精细预拆件素材
 ├── server/
 │   ├── index.ts               # Node.js Express API 服务（本地开发与自托管）
 │   └── nanoBanana.ts          # Gemini 官方 SDK 与 VibeShell / OpenAI 兼容中转适配层
@@ -188,20 +191,25 @@ koma-rig/
 ├── wrangler.jsonc             # Cloudflare Workers + Static Assets 部署配置
 ├── src/
 │   ├── components/
-│   │   ├── Live2DStage.tsx    # 交互式 Canvas 绑骨舞台与锚点拖拽校准
+│   │   ├── Live2DStage.tsx    # 交互式 WebGL 绑骨舞台与锚点拖拽校准
 │   │   ├── PartsLayerRail.tsx # 左侧部件图层栈（显隐、高亮、单件重绘）
 │   │   ├── ParamSidebar.tsx   # 右侧骨骼/表情/物理参数检视器
+│   │   ├── HistoryDrawer.tsx  # 本地历史记录抽屉与批量导入/导出管理
 │   │   ├── CreatorModal.tsx   # AI 立绘生成与三模式拆件向导
 │   │   └── ApiSettingsModal.tsx # 多渠道 API 配置与连通性测试弹窗
 │   ├── engine/
-│   │   ├── live2dRenderer.ts  # 实时 2.5D 网格细分变形渲染器
+│   │   ├── live2dRenderer.ts  # 实时 2.5D WebGL 网格细分变形渲染器
 │   │   ├── physics.ts         # 头发/躯干弹簧物理与呼吸、眨眼驱动
 │   │   ├── localDecomposer.ts # 本地免 API Key 轮廓快速拆件引擎
 │   │   ├── presets.ts         # 表情、动作与提示词预设
-│   │   └── defaultPreset.ts   # 内置「星花·百合礼服」演示模型配置
-│   ├── services/api.ts        # 前端 API 客户端与本地多渠道配置管理
+│   │   └── defaultPreset.ts   # 内置「哥特双马尾少女」演示模型配置
+│   ├── services/
+│   │   ├── api.ts             # 前端 API 客户端与本地多渠道配置管理
+│   │   └── historyStorage.ts  # IndexedDB 角色历史与上传原图持久化引擎
 │   ├── types/rig.ts           # 核心类型定义
-│   └── utils/exporter.ts      # JSZip 绑骨资产包导出器
+│   └── utils/
+│       ├── rigArchive.ts      # 单角色 & 历史备份 ZIP/JSON 导入导出器
+│       └── exporter.ts        # 兼容导出入口
 ├── .env.example
 ├── index.html
 ├── package.json

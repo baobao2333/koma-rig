@@ -79,6 +79,12 @@ function resolveProviderConfig(req: express.Request): ProviderConfig {
     process.env.IMAGE_MODEL?.trim() ||
     undefined;
 
+  const layerModel =
+    bodyOverride?.layerModel?.trim() ||
+    req.header('x-layer-model')?.trim() ||
+    process.env.LAYER_MODEL?.trim() ||
+    undefined;
+
   const visionModel =
     bodyOverride?.visionModel?.trim() ||
     req.header('x-vision-model')?.trim() ||
@@ -90,6 +96,7 @@ function resolveProviderConfig(req: express.Request): ProviderConfig {
     apiKey: headerKey || envKey,
     baseUrl,
     imageModel,
+    layerModel,
     visionModel,
   };
 }
@@ -153,6 +160,7 @@ export function createApp() {
         ok: true,
         provider: cfg.provider,
         model: resolved.imageModel,
+        layerModel: resolved.layerModel,
         visionModel: resolved.visionModel,
         hasServerKey,
         hasKey: Boolean(cfg.apiKey),
@@ -262,7 +270,16 @@ export function createApp() {
       return;
     }
 
-    const { imageUrl, mode = 'native-layered', imageSize = '1K', removeBgFirst = false } = req.body || {};
+    const {
+      imageUrl,
+      mode = 'native-layered',
+      imageSize = '1K',
+      removeBgFirst = false,
+      aspectRatio,
+      precomputedLandmarks,
+      precomputedHasTwinTails,
+      headRoi,
+    } = req.body || {};
     if (!imageUrl || typeof imageUrl !== 'string') {
       res.status(400).json({ error: '缺少源角色图片。' });
       return;
@@ -288,8 +305,17 @@ export function createApp() {
     res.flushHeaders();
 
     const sendEvent = (payload: Record<string, unknown>) => {
-      if (!signal.aborted) res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      if (!signal.aborted && !res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
+
+    const keepaliveTimer = setInterval(() => {
+      if (signal.aborted || res.writableEnded) {
+        clearInterval(keepaliveTimer);
+        return;
+      }
+      res.write(': keepalive\n\n');
+    }, 15_000);
+    signal.addEventListener('abort', () => clearInterval(keepaliveTimer), { once: true });
 
     try {
       let workingImage = imageUrl;
@@ -314,7 +340,14 @@ export function createApp() {
       const result = await decomposeCharacterPipeline(
         cfg,
         workingImage,
-        { mode, imageSize },
+        {
+          mode,
+          imageSize,
+          aspectRatio,
+          precomputedLandmarks,
+          precomputedHasTwinTails,
+          headRoi,
+        },
         (ev) => sendEvent(ev)
       );
 
@@ -324,6 +357,7 @@ export function createApp() {
         parts: result.parts,
         landmarks: result.landmarks,
         cleanSourceUrl: result.cleanSourceUrl,
+        partRoiBoxes: result.partRoiBoxes,
       });
     } catch (err: any) {
       if (signal.aborted) return;
@@ -333,6 +367,7 @@ export function createApp() {
         error: formatUpstreamError(err, 'Nano Banana 3 拆件过程中出现错误。'),
       });
     } finally {
+      clearInterval(keepaliveTimer);
       res.end();
     }
   });
@@ -345,7 +380,14 @@ export function createApp() {
       return;
     }
 
-    const { sourceImageUrl, role, landmarks, customInstruction, imageSize = '1K' } = req.body || {};
+    const {
+      sourceImageUrl,
+      role,
+      landmarks,
+      customInstruction,
+      imageSize = '1K',
+      aspectRatio,
+    } = req.body || {};
     if (!sourceImageUrl || !role || !landmarks) {
       res.status(400).json({ error: '缺少重绘部件所需参数。' });
       return;
@@ -358,7 +400,8 @@ export function createApp() {
         role,
         landmarks,
         customInstruction,
-        imageSize
+        imageSize,
+        aspectRatio
       );
       res.json({ part });
     } catch (err: any) {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type {
   AvatarLandmarks,
   AvatarModel,
@@ -14,13 +14,25 @@ import {
   stepPhysics,
   triggerBounceImpulse,
 } from '../engine/physics';
+import { evaluateOrganicIdle } from '../engine/idleChoreographer';
 import { MOTION_PRESETS } from '../engine/presets';
+import {
+  StageVideoRecorder,
+  type RecordingResult,
+  type RecordingStartInfo,
+} from '../utils/stageRecorder';
+
+export interface Live2DStageHandle {
+  startRecording: () => RecordingStartInfo;
+  stopRecording: () => Promise<RecordingResult | null>;
+}
 
 interface Live2DStageProps {
   model: AvatarModel;
   manualParams: RigParams;
   settings: ViewerSettings;
   activeMotion: { id: MotionId; startedAt: number } | null;
+  isRecording?: boolean;
   highlightedPartId: string | null;
   resetCameraTrigger: number;
   onFpsUpdate: (fps: number) => void;
@@ -60,18 +72,22 @@ const LANDMARK_PINS: Array<{ key: LandmarkPinKey; label: string; color: string }
   { key: 'bustCenter', label: '胸部物理点', color: '#be123c' },
 ];
 
-export const Live2DStage: React.FC<Live2DStageProps> = ({
-  model,
-  manualParams,
-  settings,
-  activeMotion,
-  highlightedPartId,
-  resetCameraTrigger,
-  onFpsUpdate,
-  onEffectiveParamsSample,
-  onLandmarksChange,
-  onMotionComplete,
-}) => {
+export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(function Live2DStage(
+  {
+    model,
+    manualParams,
+    settings,
+    activeMotion,
+    isRecording = false,
+    highlightedPartId,
+    resetCameraTrigger,
+    onFpsUpdate,
+    onEffectiveParamsSample,
+    onLandmarksChange,
+    onMotionComplete,
+  },
+  ref
+) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<Live2DWebGLRenderer | null>(null);
@@ -89,15 +105,63 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
   settingsRef.current = settings;
   const activeMotionRef = useRef(activeMotion);
   activeMotionRef.current = activeMotion;
+  const isRecordingRef = useRef(isRecording);
+  isRecordingRef.current = isRecording;
   const highlightedPartRef = useRef(highlightedPartId);
   highlightedPartRef.current = highlightedPartId;
 
   const physicsRef = useRef(createInitialPhysicsState());
+  const idleMicroWeightRef = useRef(1);
   const smoothParamsRef = useRef<RigParams>({ ...manualParams });
   const externalMocapRef = useRef<{ frame: MocapFrame; receivedAt: number } | null>(null);
+  const recorderRef = useRef<StageVideoRecorder | null>(null);
 
-  // Pointer tracking state
-  const pointerTargetRef = useRef({ active: false, nx: 0, ny: 0 });
+  useImperativeHandle(
+    ref,
+    () => ({
+      startRecording() {
+        const canvas = canvasRef.current;
+        const renderer = rendererRef.current;
+        if (!canvas || !renderer) {
+          throw new Error('WebGL 舞台尚未就绪，请稍后再试。');
+        }
+        if (recorderRef.current) {
+          return recorderRef.current.getInfo();
+        }
+        // Synchronously render one fresh frame before initializing recorder so
+        // preserveDrawingBuffer=false never yields a blank silhouette scan or blank frame 0.
+        renderer.render(
+          modelRef.current,
+          smoothParamsRef.current,
+          physicsRef.current,
+          cameraRef.current,
+          {
+            showMesh: settingsRef.current.showMesh,
+            highlightedPartId: null,
+          }
+        );
+        const rec = new StageVideoRecorder(
+          canvas,
+          modelRef.current,
+          cameraRef.current,
+          settingsRef.current.background
+        );
+        recorderRef.current = rec;
+        return rec.getInfo();
+      },
+      async stopRecording() {
+        const rec = recorderRef.current;
+        recorderRef.current = null;
+        if (!rec) return null;
+        return rec.stop();
+      },
+    }),
+    []
+  );
+
+  // Pointer tracking state (auto-releases after ~1.8s of mouse stillness so idle playback resumes!)
+  const pointerTargetRef = useRef({ active: false, nx: 0, ny: 0, lastMovedAt: 0 });
+  const lastClientPosRef = useRef({ x: -9999, y: -9999 });
   const dragStateRef = useRef<{
     mode: 'none' | 'look' | 'pan';
     startX: number;
@@ -194,16 +258,43 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         target.breath = Math.min(1, Math.max(0, base.breath + breathWave * 0.65));
       }
 
-      // 2) Cursor / Drag Follow
-      if (s.dragFollow && pointerTargetRef.current.active) {
+      // 2) Cursor / Drag Follow (Circular Soft-Clamp; auto-yields after 1.8s of mouse stillness,
+      // and ignores passive hover while recording so clicking "Stop Record" never jerks the gaze!)
+      const isDraggingLook = dragStateRef.current.mode === 'look';
+      const pointerFresh =
+        pointerTargetRef.current.active &&
+        (isDraggingLook || (!isRecordingRef.current && now - pointerTargetRef.current.lastMovedAt < 1800));
+      const pointerTracking = Boolean(s.dragFollow && !s.editLandmarks && pointerFresh);
+      if (pointerTracking) {
         const { nx, ny } = pointerTargetRef.current;
-        target.angleX = Math.max(-30, Math.min(30, base.angleX + nx * 24));
-        target.angleY = Math.max(-30, Math.min(30, base.angleY - ny * 20));
-        target.angleZ = Math.max(-30, Math.min(30, base.angleZ + nx * 7));
-        target.eyeBallX = Math.max(-1, Math.min(1, base.eyeBallX + nx * 0.85));
-        target.eyeBallY = Math.max(-1, Math.min(1, base.eyeBallY - ny * 0.72));
-        target.bodyAngleX = Math.max(-10, Math.min(10, base.bodyAngleX + nx * 3.8));
-        target.bodyAngleZ = Math.max(-10, Math.min(10, base.bodyAngleZ + nx * 2.2));
+        const r = Math.hypot(nx, ny);
+        const softScale = r > 1e-4 ? Math.tanh(r * 1.05) / r : 0;
+        const mx = nx * softScale;
+        const my = ny * softScale;
+        target.angleX = Math.max(-30, Math.min(30, base.angleX + mx * 20));
+        target.angleY = Math.max(-30, Math.min(30, base.angleY - my * 16));
+        target.angleZ = Math.max(-30, Math.min(30, base.angleZ + mx * 6.5));
+        target.eyeBallX = Math.max(-1, Math.min(1, base.eyeBallX + mx * 0.95));
+        target.eyeBallY = Math.max(-1, Math.min(1, base.eyeBallY - my * 0.85));
+        target.bodyAngleX = Math.max(-10, Math.min(10, base.bodyAngleX + mx * 3.4));
+        target.bodyAngleZ = Math.max(-10, Math.min(10, base.bodyAngleZ + mx * 2.0));
+      }
+
+      // 2.5) Subtle continuous organic sway between dock combos so the character always feels alive
+      const desiredMicro = (s.autoIdle || isRecordingRef.current) && !s.editLandmarks && !pointerTracking ? 1 : 0;
+      const microRate = desiredMicro < idleMicroWeightRef.current ? 10 : 4;
+      idleMicroWeightRef.current +=
+        (desiredMicro - idleMicroWeightRef.current) * (1 - Math.exp(-microRate * dt));
+      if (idleMicroWeightRef.current > 0.005) {
+        const micro = evaluateOrganicIdle(now * 0.001);
+        const mw = idleMicroWeightRef.current * (activeMotionRef.current ? 0.35 : 0.65);
+        if (micro.angleX !== undefined) target.angleX = Math.max(-30, Math.min(30, target.angleX + micro.angleX * mw));
+        if (micro.angleY !== undefined) target.angleY = Math.max(-30, Math.min(30, target.angleY + micro.angleY * mw));
+        if (micro.angleZ !== undefined) target.angleZ = Math.max(-30, Math.min(30, target.angleZ + micro.angleZ * mw));
+        if (micro.bodyAngleX !== undefined) target.bodyAngleX = Math.max(-10, Math.min(10, target.bodyAngleX + micro.bodyAngleX * mw));
+        if (micro.bodyAngleZ !== undefined) target.bodyAngleZ = Math.max(-10, Math.min(10, target.bodyAngleZ + micro.bodyAngleZ * mw));
+        if (micro.eyeBallX !== undefined) target.eyeBallX = Math.max(-1, Math.min(1, target.eyeBallX + micro.eyeBallX * mw));
+        if (micro.eyeBallY !== undefined) target.eyeBallY = Math.max(-1, Math.min(1, target.eyeBallY + micro.eyeBallY * mw));
       }
 
       // 3) Procedural Motion Override
@@ -219,10 +310,15 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
           if (ov.angleX !== undefined) target.angleX = Math.max(-30, Math.min(30, target.angleX + ov.angleX));
           if (ov.angleY !== undefined) target.angleY = Math.max(-30, Math.min(30, target.angleY + ov.angleY));
           if (ov.angleZ !== undefined) target.angleZ = Math.max(-30, Math.min(30, target.angleZ + ov.angleZ));
+          if (ov.bodyAngleX !== undefined) target.bodyAngleX = Math.max(-10, Math.min(10, target.bodyAngleX + ov.bodyAngleX));
           if (ov.bodyAngleZ !== undefined) target.bodyAngleZ = Math.max(-10, Math.min(10, target.bodyAngleZ + ov.bodyAngleZ));
+          if (ov.eyeLOpen !== undefined) target.eyeLOpen = Math.max(0, Math.min(1, target.eyeLOpen * ov.eyeLOpen));
+          if (ov.eyeROpen !== undefined) target.eyeROpen = Math.max(0, Math.min(1, target.eyeROpen * ov.eyeROpen));
           if (ov.mouthOpenY !== undefined) target.mouthOpenY = Math.max(target.mouthOpenY, ov.mouthOpenY);
           if (ov.browY !== undefined) target.browY = Math.max(-1, Math.min(1, target.browY + ov.browY));
           if (ov.eyeBallX !== undefined) target.eyeBallX = Math.max(-1, Math.min(1, target.eyeBallX + ov.eyeBallX));
+          if (ov.eyeBallY !== undefined) target.eyeBallY = Math.max(-1, Math.min(1, target.eyeBallY + ov.eyeBallY));
+          if (ov.cheekBlush !== undefined) target.cheekBlush = Math.max(0, Math.min(1, target.cheekBlush + ov.cheekBlush));
           if (ov.wind !== undefined) target.wind = Math.max(target.wind, ov.wind);
         }
       }
@@ -251,14 +347,15 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         Object.assign(target, externalMocapRef.current.frame.params);
       }
 
-      // Smooth exponential damping for silky Live2D feel
+      // Smooth exponential damping for silky Live2D feel (eyes lead briskly, head & body follow gracefully)
       const lerpFast = 1 - Math.exp(-18 * dt);
       const lerpMed = 1 - Math.exp(-11 * dt);
+      const lerpHead = 1 - Math.exp(-8.5 * dt);
       const sp = smoothParamsRef.current;
 
-      sp.angleX += (target.angleX - sp.angleX) * lerpMed;
-      sp.angleY += (target.angleY - sp.angleY) * lerpMed;
-      sp.angleZ += (target.angleZ - sp.angleZ) * lerpMed;
+      sp.angleX += (target.angleX - sp.angleX) * lerpHead;
+      sp.angleY += (target.angleY - sp.angleY) * lerpHead;
+      sp.angleZ += (target.angleZ - sp.angleZ) * lerpHead;
       sp.eyeLOpen += (target.eyeLOpen - sp.eyeLOpen) * lerpFast;
       sp.eyeROpen += (target.eyeROpen - sp.eyeROpen) * lerpFast;
       sp.eyeBallX += (target.eyeBallX - sp.eyeBallX) * lerpFast;
@@ -266,8 +363,8 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       sp.browY += (target.browY - sp.browY) * lerpMed;
       sp.mouthOpenY += (target.mouthOpenY - sp.mouthOpenY) * lerpFast;
       sp.cheekBlush += (target.cheekBlush - sp.cheekBlush) * lerpMed;
-      sp.bodyAngleX += (target.bodyAngleX - sp.bodyAngleX) * lerpMed;
-      sp.bodyAngleZ += (target.bodyAngleZ - sp.bodyAngleZ) * lerpMed;
+      sp.bodyAngleX += (target.bodyAngleX - sp.bodyAngleX) * lerpHead;
+      sp.bodyAngleZ += (target.bodyAngleZ - sp.bodyAngleZ) * lerpHead;
       sp.breath += (target.breath - sp.breath) * lerpMed;
       sp.physicsStrength = target.physicsStrength;
       sp.bustPhysics = target.bustPhysics;
@@ -280,8 +377,13 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       // Render WebGL Live2D ArtMeshes
       renderer.render(modelRef.current, sp, physicsRef.current, cameraRef.current, {
         showMesh: s.showMesh,
-        highlightedPartId: highlightedPartRef.current,
+        highlightedPartId: recorderRef.current ? null : highlightedPartRef.current,
       });
+
+      // Synchronously composite fresh WebGL backbuffer onto tight-framed portrait recording canvas
+      if (recorderRef.current) {
+        recorderRef.current.captureFrame(canvas, now);
+      }
 
       // Report live FPS
       fpsFrames++;
@@ -304,6 +406,10 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      if (recorderRef.current) {
+        void recorderRef.current.stop();
+        recorderRef.current = null;
+      }
       renderer.dispose();
       rendererRef.current = null;
     };
@@ -347,16 +453,20 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
     };
   };
 
-  const updatePointerLook = (clientX: number, clientY: number) => {
+  const updatePointerLook = (clientX: number, clientY: number, forceActivate = false) => {
     const el = containerRef.current;
     if (!el) return;
+    const dist = Math.hypot(clientX - lastClientPosRef.current.x, clientY - lastClientPosRef.current.y);
+    if (!forceActivate && dist < 2.5) return;
+    lastClientPosRef.current = { x: clientX, y: clientY };
     const rect = el.getBoundingClientRect();
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = ((clientY - rect.top) / rect.height) * 2 - 1;
     pointerTargetRef.current = {
       active: true,
-      nx: Math.max(-1, Math.min(1, nx * 1.15)),
-      ny: Math.max(-1, Math.min(1, ny * 1.15)),
+      nx: Math.max(-1.8, Math.min(1.8, nx * 1.2)),
+      ny: Math.max(-1.8, Math.min(1.8, ny * 1.2)),
+      lastMovedAt: performance.now(),
     };
   };
 
@@ -381,7 +491,7 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
         origPanX: camera.panX,
         origPanY: camera.panY,
       };
-      updatePointerLook(e.clientX, e.clientY);
+      updatePointerLook(e.clientX, e.clientY, true);
     }
   };
 
@@ -424,9 +534,9 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       if (Math.hypot(e.clientX - ds.startX, e.clientY - ds.startY) > 6) {
         ds.moved = true;
       }
-      updatePointerLook(e.clientX, e.clientY);
+      updatePointerLook(e.clientX, e.clientY, true);
     } else if (settings.dragFollow && !settings.editLandmarks) {
-      updatePointerLook(e.clientX, e.clientY);
+      updatePointerLook(e.clientX, e.clientY, true);
     }
   };
 
@@ -448,7 +558,7 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
 
   const handlePointerLeave = () => {
     if (dragStateRef.current.mode === 'none') {
-      pointerTargetRef.current = { active: false, nx: 0, ny: 0 };
+      pointerTargetRef.current = { active: false, nx: 0, ny: 0, lastMovedAt: 0 };
     }
   };
 
@@ -557,4 +667,4 @@ export const Live2DStage: React.FC<Live2DStageProps> = ({
       )}
     </div>
   );
-};
+});

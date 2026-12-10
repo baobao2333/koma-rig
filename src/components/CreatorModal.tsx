@@ -16,33 +16,61 @@ import {
   Copy,
   Square,
 } from 'lucide-react';
-import type { AvatarModel, RigPart } from '../types/rig';
+import type { AvatarLandmarks, AvatarModel, RectNorm, RigPart, UploadDraftRecord } from '../types/rig';
 import { CHARACTER_PROMPT_PRESETS } from '../engine/presets';
+import { BUILTIN_PRESET_MODELS } from '../engine/defaultPreset';
 import {
   decomposeCharacterStreamApi,
+  detectLandmarksApi,
   generateCharacterApi,
+  regeneratePartApi,
+  removeBackgroundApi,
 } from '../services/api';
 import { localSmartDecompose } from '../engine/localDecomposer';
+import {
+  type HeadRoiCrop,
+  buildHeadRoiCrop,
+  buildRegistrationRetryInstruction,
+  compositeRoiPartToFullCanvas,
+  computeNearestAspectRatio,
+  isHeadRoiRole,
+  mapFullLandmarksToRoi,
+  mapRoiLandmarksToFull,
+  shouldUseHeadRoi,
+  validatePartRegistration,
+} from '../utils/partRegistration';
 
 interface CreatorModalProps {
   open: boolean;
   hasPostProcessKey: boolean;
   hasImageGenReady: boolean;
+  disableEsc?: boolean;
+  uploadDrafts?: UploadDraftRecord[];
+  initialDraft?: UploadDraftRecord | null;
   onClose: () => void;
   onOpenSettings: () => void;
   onModelReady: (model: AvatarModel) => void;
+  onModelCreated?: (model: AvatarModel) => void;
+  onDraftSaved?: (draft: { imageUrl: string; name: string; width: number; height: number }) => void;
+  onImportBundleFile?: (file: File) => Promise<void>;
 }
 
 type InputTab = 'upload' | 'generate';
-type EngineMode = 'native-layered' | 'full-parts' | 'local-smart';
+type EngineMode = 'full-parts' | 'local-smart';
 
 export const CreatorModal: React.FC<CreatorModalProps> = ({
   open,
   hasPostProcessKey,
   hasImageGenReady,
+  disableEsc = false,
+  uploadDrafts = [],
+  initialDraft = null,
   onClose,
   onOpenSettings,
   onModelReady,
+  onModelCreated,
+  onDraftSaved,
+  onImportBundleFile,
 }) => {
   const [tab, setTab] = useState<InputTab>('upload');
   const [prompt, setPrompt] = useState(CHARACTER_PROMPT_PRESETS[0].prompt);
@@ -51,14 +79,15 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const [aspectRatio, setAspectRatio] = useState<'3:4' | '1:1'>('3:4');
 
   const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
+  const [sourceDims, setSourceDims] = useState<{ w: number; h: number }>({ w: 864, h: 1152 });
   const [removeBgFirst, setRemoveBgFirst] = useState(true);
   const [engineMode, setEngineMode] = useState<EngineMode>(
-    hasPostProcessKey ? 'native-layered' : 'local-smart'
+    hasPostProcessKey ? 'full-parts' : 'local-smart'
   );
 
   useEffect(() => {
     if (hasPostProcessKey && engineMode === 'local-smart') {
-      setEngineMode('native-layered');
+      setEngineMode('full-parts');
     }
   }, [hasPostProcessKey]);
 
@@ -78,30 +107,63 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const [copiedError, setCopiedError] = useState(false);
 
-  const inspectImageMeta = useCallback((url: string) => {
-    const img = new Image();
-    img.onload = () => {
-      // Uploaded and generated sources are local data URLs; sample the canvas corners for alpha.
-      const c = document.createElement('canvas');
-      c.width = 16;
-      c.height = 16;
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, 16, 16);
-        const d = ctx.getImageData(0, 0, 16, 16).data;
-        const corners = [0, 15, 15 * 16, 15 * 16 + 15];
-        const transparentCorners = corners.filter((i) => d[i * 4 + 3] < 40).length;
-        setRemoveBgFirst(transparentCorners < 3);
-      }
-    };
-    img.onerror = () => setErrorMsg('无法读取立绘尺寸，请检查图片文件。');
-    img.src = url;
-  }, []);
+  const inspectImageMeta = useCallback(
+    (url: string, onLoaded?: (dims: { w: number; h: number }) => void) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth || 864;
+        const h = img.naturalHeight || 1152;
+        setSourceDims({ w, h });
+        onLoaded?.({ w, h });
+        // Detect whether corners are already transparent so `removeBgFirst` defaults smartly
+        try {
+          const c = document.createElement('canvas');
+          c.width = 16;
+          c.height = 16;
+          const ctx = c.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, 16, 16);
+            const d = ctx.getImageData(0, 0, 16, 16).data;
+            const corners = [0, 15, 15 * 16, 15 * 16 + 15];
+            const transparentCorners = corners.filter((i) => d[i * 4 + 3] < 40).length;
+            setRemoveBgFirst(transparentCorners < 3);
+          }
+        } catch {
+          // ignore canvas taint errors
+        }
+      };
+      img.onerror = () => setErrorMsg('无法读取立绘尺寸，请检查图片文件。');
+      img.src = url;
+    },
+    []
+  );
+
+  // Hydrate selected draft when opened from HistoryDrawer
+  useEffect(() => {
+    if (open && initialDraft) {
+      setTab('upload');
+      setSourceImageUrl(initialDraft.imageUrl);
+      setSourceDims({ w: initialDraft.width, h: initialDraft.height });
+      setCharacterName(initialDraft.name);
+      setCompletedModel(null);
+      setStreamedParts([]);
+      setProgress(null);
+      setErrorMsg(null);
+      inspectImageMeta(initialDraft.imageUrl);
+    }
+  }, [open, initialDraft, inspectImageMeta]);
 
   const handleFile = useCallback(
     (file: File, fallbackName?: string) => {
+      const lower = file.name.toLowerCase();
+      if ((lower.endsWith('.zip') || lower.endsWith('.json')) && onImportBundleFile) {
+        onImportBundleFile(file).then(() => onClose()).catch((err: any) => {
+          setErrorMsg(err?.message || '导入资产包失败');
+        });
+        return;
+      }
       if (!file.type.startsWith('image/')) {
-        setErrorMsg('请上传 PNG、JPG 或 WebP 格式的人物插画图片。');
+        setErrorMsg('请上传 PNG、JPG、WebP 人物插画，或拖入 KomaRig .zip 资产包。');
         return;
       }
       if (file.size > 15 * 1024 * 1024) {
@@ -111,18 +173,25 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
       setErrorMsg(null);
       setCompletedModel(null);
       setStreamedParts([]);
+      const resolvedName =
+        (file.name ? file.name.replace(/\.[^.]+$/, '') : '') || fallbackName || '剪贴板立绘';
       const reader = new FileReader();
       reader.onload = () => {
         const dataUrl = String(reader.result);
         setSourceImageUrl(dataUrl);
-        inspectImageMeta(dataUrl);
-        setCharacterName((curr) =>
-          curr || (file.name ? file.name.replace(/\.[^.]+$/, '') : fallbackName || '剪贴板立绘')
-        );
+        setCharacterName((curr) => curr || resolvedName);
+        inspectImageMeta(dataUrl, (dims) => {
+          onDraftSaved?.({
+            imageUrl: dataUrl,
+            name: resolvedName,
+            width: dims.w,
+            height: dims.h,
+          });
+        });
       };
       reader.readAsDataURL(file);
     },
-    [inspectImageMeta]
+    [inspectImageMeta, onClose, onDraftSaved, onImportBundleFile]
   );
 
   // Support Ctrl+V / Cmd+V image paste anywhere while CreatorModal is open
@@ -147,6 +216,20 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
   }, [open, handleFile]);
+
+  // Support ESC key to close modal (yields when a higher modal like ApiSettingsModal is open)
+  useEffect(() => {
+    if (!open || disableEsc) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        abortRef.current?.abort();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, disableEsc, onClose]);
 
   if (!open) return null;
 
@@ -175,9 +258,19 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
         aspectRatio,
         imageSize,
       });
+      const resolvedName = characterName.trim() || 'Codex 立绘';
       setSourceImageUrl(res.imageUrl);
-      inspectImageMeta(res.imageUrl);
-      setCharacterName((name) => name.trim() ? name : 'Codex 立绘');
+      if (!characterName.trim()) {
+        setCharacterName(resolvedName);
+      }
+      inspectImageMeta(res.imageUrl, (dims) => {
+        onDraftSaved?.({
+          imageUrl: res.imageUrl,
+          name: resolvedName,
+          width: dims.w,
+          height: dims.h,
+        });
+      });
     } catch (err: any) {
       setErrorMsg(err?.message || '生成失败');
     } finally {
@@ -206,6 +299,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
         setStreamedParts(model.parts);
         setProgress({ step: 3, total: 3, message: `本地智能拆件完成！共生成 ${model.parts.length} 个可动图层。` });
         setCompletedModel(model);
+        onModelCreated?.(model);
         return;
       }
 
@@ -220,12 +314,128 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const totalSteps = 12;
+      let workingImage = sourceImageUrl;
+      let workingDims = sourceDims;
+
+      if (removeBgFirst) {
+        setProgress({
+          step: 0,
+          total: totalSteps,
+          message: '正在使用 codex-imagegen 透明抠图预处理立绘...',
+        });
+        const bgRes = await removeBackgroundApi(
+          { imageUrl: sourceImageUrl, imageSize },
+          controller.signal
+        );
+        workingImage = bgRes.imageUrl;
+        const cleanImg = new Image();
+        cleanImg.src = workingImage;
+        await cleanImg.decode();
+        controller.signal.throwIfAborted();
+        if (cleanImg.naturalWidth > 0 && cleanImg.naturalHeight > 0) {
+          workingDims = { w: cleanImg.naturalWidth, h: cleanImg.naturalHeight };
+          setSourceDims(workingDims);
+        }
+      }
+
+      // Measure actual working dimensions & aspect ratio
+      const fullAspectRatio = computeNearestAspectRatio(workingDims.w, workingDims.h);
+
+      // Step 1: Detect landmarks upfront so full-body / small-head images can automatically
+      // extract facial layers in a strictly 1:1 Head ROI crop (preventing AI zoom/recenter drift).
+      setProgress({
+        step: 1,
+        total: totalSteps,
+        message: '正在分析人物面部与骨骼锚点（双眼、嘴部、颈部、发根）...',
+      });
+
+      let detectedLandmarks: AvatarLandmarks | undefined;
+      let detectedHasTwinTails: boolean | undefined;
+      let headRoiCrop: HeadRoiCrop | null = null;
+      let roiLandmarks: AvatarLandmarks | undefined;
+
+      try {
+        const lmRes = await detectLandmarksApi({ imageUrl: workingImage }, controller.signal);
+        detectedLandmarks = lmRes.landmarks;
+        detectedHasTwinTails = lmRes.hasTwinTails;
+
+        if (shouldUseHeadRoi(lmRes.landmarks, Boolean(lmRes.isFallback))) {
+          setProgress({
+            step: 1,
+            total: totalSteps,
+            message: '检测到全身小头构图，正在构建 1:1 头部特写对齐区域并精修五官锚点...',
+          });
+          headRoiCrop = await buildHeadRoiCrop(workingImage, lmRes.landmarks);
+
+          // Best-effort second landmark pass on the zoomed 1:1 head ROI for crisp eye/mouth accuracy
+          try {
+            const roiLmRes = await detectLandmarksApi(
+              { imageUrl: headRoiCrop.roiImageUrl },
+              controller.signal
+            );
+            if (!roiLmRes.isFallback && roiLmRes.landmarks) {
+              roiLandmarks = roiLmRes.landmarks;
+              detectedLandmarks = mapRoiLandmarksToFull(
+                roiLmRes.landmarks,
+                headRoiCrop.roiBox,
+                lmRes.landmarks
+              );
+            }
+          } catch {
+            // Keep full-image landmarks if ROI refinement call fails
+          }
+          if (!roiLandmarks && detectedLandmarks) {
+            roiLandmarks = mapFullLandmarksToRoi(detectedLandmarks, headRoiCrop.roiBox);
+          }
+        }
+      } catch (lmErr: any) {
+        if (lmErr?.name === 'AbortError') throw lmErr;
+        // Let /api/decompose run its built-in landmark detection fallback
+      }
+
+      const fullW = headRoiCrop?.fullWidth || workingDims.w || 1024;
+      const fullH = headRoiCrop?.fullHeight || workingDims.h || 1536;
+      const roiCompositePromises = new Map<string, Promise<string>>();
+
+      const resolvePartImage = (part: RigPart, roiBox?: RectNorm): Promise<string> => {
+        if (!roiBox) return Promise.resolve(part.imageUrl);
+        const cacheKey = `${part.id}::${part.imageUrl.slice(-48)}`;
+        const existing = roiCompositePromises.get(cacheKey);
+        if (existing) return existing;
+        const p = compositeRoiPartToFullCanvas(part.imageUrl, roiBox, fullW, fullH);
+        roiCompositePromises.set(cacheKey, p);
+        return p;
+      };
+
+      const upsertStreamedPart = (part: RigPart) => {
+        setStreamedParts((prev) => {
+          const idx = prev.findIndex((p) => p.id === part.id);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = part;
+            return copy;
+          }
+          return [...prev, part];
+        });
+      };
+
       const result = await decomposeCharacterStreamApi(
         {
-          imageUrl: sourceImageUrl,
+          imageUrl: workingImage,
           mode: engineMode,
           imageSize,
-          removeBgFirst,
+          removeBgFirst: false,
+          aspectRatio: fullAspectRatio,
+          precomputedLandmarks: detectedLandmarks,
+          precomputedHasTwinTails: detectedHasTwinTails,
+          headRoi: headRoiCrop
+            ? {
+                imageUrl: headRoiCrop.roiImageUrl,
+                box: headRoiCrop.roiBox,
+                landmarks: roiLandmarks,
+              }
+            : undefined,
         },
         (ev) => {
           if (ev.step !== undefined && ev.totalSteps) {
@@ -236,38 +446,141 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
             });
           }
           if (ev.part) {
-            setStreamedParts((prev) => {
-              const idx = prev.findIndex((p) => p.id === ev.part!.id);
-              if (idx >= 0) {
-                const copy = [...prev];
-                copy[idx] = ev.part!;
-                return copy;
-              }
-              return [...prev, ev.part!];
-            });
+            const incomingPart = ev.part;
+            const incomingRoiBox = ev.roiBox;
+            if (incomingRoiBox) {
+              void resolvePartImage(incomingPart, incomingRoiBox)
+                .then((fullCanvasUrl) => {
+                  upsertStreamedPart({ ...incomingPart, imageUrl: fullCanvasUrl });
+                })
+                .catch(() => {
+                  upsertStreamedPart(incomingPart);
+                });
+            } else {
+              upsertStreamedPart(incomingPart);
+            }
           }
         },
         controller.signal
       );
 
-      const cleanSource = new Image();
-      cleanSource.src = result.cleanSourceUrl;
-      await cleanSource.decode();
-      controller.signal.throwIfAborted();
+      const finalLandmarks = (detectedLandmarks || result.landmarks) as AvatarLandmarks;
+      const partRoiBoxes = result.partRoiBoxes || {};
+
+      // Composite all ROI-extracted parts back onto full canvas first
+      const compositedParts: RigPart[] = await Promise.all(
+        result.parts.map(async (part) => {
+          const roiBox = partRoiBoxes[part.id];
+          if (!roiBox) return part;
+          const fullCanvasUrl = await resolvePartImage(part, roiBox);
+          return { ...part, imageUrl: fullCanvasUrl };
+        })
+      );
+
+      // Step 3: Registration BBox sanity check + at most 1 automatic retry for any misaligned/zoomed part
+      const verifiedParts: RigPart[] = [];
+      let retriedCount = 0;
+
+      for (const part of compositedParts) {
+        const check = await validatePartRegistration(part.imageUrl, part.role, finalLandmarks);
+        if (check.ok) {
+          verifiedParts.push({ ...part, alignmentWarning: undefined });
+          continue;
+        }
+
+        // Automatically retry once with corrective registration instruction (and 1:1 Head ROI if facial role)
+        retriedCount++;
+        setProgress({
+          step: totalSteps,
+          total: totalSteps,
+          message: `检测到「${part.name}」对齐偏差（${check.reason || '比例异常'}），正在自动校正重绘 (${retriedCount})...`,
+        });
+
+        try {
+          let retryRoi = headRoiCrop;
+          if (!retryRoi && isHeadRoiRole(part.role) && shouldUseHeadRoi(finalLandmarks, false)) {
+            retryRoi = await buildHeadRoiCrop(workingImage, finalLandmarks);
+          }
+
+          const useRoiForRetry = Boolean(retryRoi && isHeadRoiRole(part.role));
+          const customInstruction = buildRegistrationRetryInstruction(part.role, check);
+
+          const retryRes = await regeneratePartApi(
+            {
+              sourceImageUrl: useRoiForRetry ? retryRoi!.roiImageUrl : workingImage,
+              role: part.role,
+              landmarks: useRoiForRetry
+                ? mapFullLandmarksToRoi(finalLandmarks, retryRoi!.roiBox)
+                : finalLandmarks,
+              customInstruction,
+              imageSize,
+              aspectRatio: useRoiForRetry ? '1:1' : fullAspectRatio,
+            },
+            controller.signal
+          );
+
+          const retryFullUrl = useRoiForRetry
+            ? await compositeRoiPartToFullCanvas(
+                retryRes.part.imageUrl,
+                retryRoi!.roiBox,
+                fullW,
+                fullH
+              )
+            : retryRes.part.imageUrl;
+
+          const retryCheck = await validatePartRegistration(
+            retryFullUrl,
+            part.role,
+            finalLandmarks
+          );
+
+          const useRetry = retryCheck.ok || retryCheck.score < check.score;
+          const chosenUrl = useRetry ? retryFullUrl : part.imageUrl;
+          const chosenCheck = useRetry ? retryCheck : check;
+          const finalPart: RigPart = {
+            ...part,
+            imageUrl: chosenUrl,
+            alignmentWarning: chosenCheck.ok ? undefined : chosenCheck.reason,
+          };
+          verifiedParts.push(finalPart);
+          upsertStreamedPart(finalPart);
+        } catch (retryErr: any) {
+          if (retryErr?.name === 'AbortError') throw retryErr;
+          verifiedParts.push({
+            ...part,
+            alignmentWarning: check.reason,
+          });
+        }
+      }
+
+      const warnedCount = verifiedParts.filter((p) => p.alignmentWarning).length;
+      setProgress({
+        step: totalSteps,
+        total: totalSteps,
+        message:
+          warnedCount > 0
+            ? `拆件完成（${warnedCount} 个部件仍建议在图层栏手动点重绘）`
+            : retriedCount > 0
+            ? `拆件与自动对齐校正完成！共生成 ${verifiedParts.length} 个像素对齐图层。`
+            : `拆件与自动绑骨完成！共生成 ${verifiedParts.length} 个透明 RGBA Live2D 图层。`,
+      });
+
+      const finalSourceUrl = result.cleanSourceUrl || workingImage;
       const newModel: AvatarModel = {
         id: `nb3-${Date.now()}`,
         name: displayName,
-        sourceImageUrl: result.cleanSourceUrl,
-        width: cleanSource.naturalWidth,
-        height: cleanSource.naturalHeight,
-        parts: result.parts,
-        landmarks: result.landmarks,
+        sourceImageUrl: finalSourceUrl,
+        width: fullW,
+        height: fullH,
+        parts: verifiedParts,
+        landmarks: finalLandmarks,
         createdWith: 'nano-banana-3',
         createdAt: Date.now(),
-        modelNote: `由 Nano Banana 3 (${engineMode === 'full-parts' ? '精细逐层拆解' : '原生多层拆解'}) 拆解生成`,
+        modelNote: `由 Nano Banana 3 (原生多层精细拆解${headRoiCrop ? ' · 头部特写对齐' : ''}) 拆解生成`,
       };
-      setStreamedParts(result.parts);
+      setStreamedParts(verifiedParts);
       setCompletedModel(newModel);
+      onModelCreated?.(newModel);
     } catch (err: any) {
       if (err?.name === 'AbortError') {
         setProgress(null);
@@ -291,8 +604,16 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A1917]/45 backdrop-blur-sm p-4">
-      <div className="relative w-full max-w-5xl max-h-[90vh] rounded-2xl border border-[#DFD9CE] bg-[#FAF8F4] shadow-2xl flex flex-col overflow-hidden text-[#1A1917]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A1917]/45 backdrop-blur-sm p-4"
+      onClick={() => {
+        if (!isDecomposing && !isGenerating) handleCloseModal();
+      }}
+    >
+      <div
+        className="relative w-full max-w-5xl max-h-[90vh] rounded-2xl border border-[#DFD9CE] bg-[#FAF8F4] shadow-2xl flex flex-col overflow-hidden text-[#1A1917]"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#E5E0D6] bg-white">
           <div className="flex items-center gap-3">
@@ -305,7 +626,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
               </h2>
               <div className="my-1 flex flex-wrap gap-1.5 text-[10px] font-mono-num font-semibold text-[#254EDB]">
                 <span className="rounded bg-[#254EDB]/10 px-1.5 py-0.5">codex-imagegen · 生成/前处理</span>
-                <span className="rounded bg-[#254EDB]/10 px-1.5 py-0.5">gemini-nano-banana-3 · 后处理拆件</span>
+                <span className="rounded bg-[#254EDB]/10 px-1.5 py-0.5">nano-banana-3-layer-decomposition · 后处理拆件</span>
               </div>
               <p className="text-xs text-[#6D675F] mt-0.5">
                 上传本地人物插画或输入描述生成透明立绘，自动拆解为像素对齐的 RGBA 部件并绑定 Live2D 物理骨骼
@@ -381,10 +702,11 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept="image/png,image/jpeg,image/webp,.zip,.json"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = '';
                       if (f) handleFile(f);
                     }}
                   />
@@ -395,26 +717,33 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                     拖拽人物立绘到这里、点击选择，或直接粘贴图片
                   </p>
                   <p className="text-xs text-[#7A746C] mt-1 flex items-center justify-center gap-1.5 flex-wrap">
-                    <span>支持 PNG / JPG / WebP，剪贴板截图可直接按</span>
+                    <span>支持 PNG / JPG / WebP（也支持拖入 .zip 资产包），截图可按</span>
                     <kbd className="inline-flex items-center gap-1 rounded border border-[#D7D1C5] bg-[#F5F2EB] px-1.5 py-0.5 font-mono-num text-[10.5px] font-semibold text-[#2A2825]">
                       <ClipboardPaste className="w-3 h-3 text-[#254EDB]" />
                       Ctrl+V / ⌘V
                     </kbd>
                     <span>粘贴</span>
                   </p>
-                  <div className="mt-4 flex items-center justify-center">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSourceImageUrl('/presets/lily/full.png');
-                        setRemoveBgFirst(false);
-                        setCharacterName('星花·百合礼服');
-                      }}
-                      className="rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] hover:border-[#254EDB]/50 hover:text-[#254EDB] px-3 py-1 text-[11px] font-medium text-[#4C4843] transition cursor-pointer"
-                    >
-                      载入示例立绘测试
-                    </button>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {BUILTIN_PRESET_MODELS.map((preset) => {
+                      const shortName = preset.name.replace(/\s*\([^)]*\)\s*$/, '');
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSourceImageUrl(preset.sourceImageUrl);
+                            setSourceDims({ w: preset.width, h: preset.height });
+                            setRemoveBgFirst(false);
+                            setCharacterName(shortName);
+                          }}
+                          className="rounded-lg border border-[#DCD6C9] bg-[#FAF8F4] hover:border-[#254EDB]/50 hover:text-[#254EDB] px-3 py-1 text-[11px] font-medium text-[#4C4843] transition cursor-pointer"
+                        >
+                          载入示例：{shortName}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               ) : (
@@ -483,6 +812,56 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                 </div>
               )}
 
+              {tab === 'upload' && uploadDrafts.length > 0 && (
+                <div className="mt-2.5 rounded-xl border border-[#E5E0D6] bg-white px-3 py-2">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-semibold text-[#5D5851]">
+                      最近上传的立绘（刷新自动保留）
+                    </span>
+                    <span className="text-[10px] text-[#8C867D] font-mono-num">
+                      {uploadDrafts.length} 张 · 点击快速载入
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 overflow-x-auto atelier-scroll pb-0.5">
+                    {uploadDrafts.map((draft) => {
+                      const isSelected = sourceImageUrl === draft.imageUrl;
+                      return (
+                        <button
+                          key={draft.id}
+                          type="button"
+                          onClick={() => {
+                            setSourceImageUrl(draft.imageUrl);
+                            setSourceDims({ w: draft.width, h: draft.height });
+                            setCharacterName(draft.name);
+                            setCompletedModel(null);
+                            setStreamedParts([]);
+                            setErrorMsg(null);
+                            inspectImageMeta(draft.imageUrl);
+                          }}
+                          title={`${draft.name} (${draft.width}×${draft.height})`}
+                          className={`group shrink-0 w-[66px] rounded-lg border p-1 text-left transition cursor-pointer ${
+                            isSelected
+                              ? 'border-[#254EDB] bg-[#EEF2FD]'
+                              : 'border-[#E5E0D6] bg-[#FAF8F4] hover:border-[#254EDB]/50'
+                          }`}
+                        >
+                          <div className="w-full h-12 rounded checker-thumb-light flex items-center justify-center overflow-hidden">
+                            <img
+                              src={draft.thumbnailUrl}
+                              alt={draft.name}
+                              className="w-full h-full object-contain"
+                            />
+                          </div>
+                          <div className="mt-1 text-[10px] text-[#3B3834] truncate">
+                            {draft.name}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <input
                   type="text"
@@ -514,17 +893,10 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
               <div className="grid grid-cols-1 gap-2">
                 {[
                   {
-                    id: 'native-layered' as EngineMode,
-                    title: 'Nano Banana 3 原生多层拆解 + 表情差分',
-                    badge: '推荐 · 极速',
-                    desc: '调用 gemini-nano-banana-3 原生图层拆解与透明 Alpha 通道，拆出后发、身体、脸部、前刘海及闭眼/张嘴差分（约 3~4 次调用）。',
-                    needsKey: true,
-                  },
-                  {
                     id: 'full-parts' as EngineMode,
-                    title: 'Nano Banana 3 精细全部件逐层拆解',
-                    badge: '高精度 · 11层',
-                    desc: '逐层隔离后发、左/右双马尾、身体、纯净皮肤脸基、左/右眼、闭眼、眉毛、闭/张嘴、前刘海，像素 1:1 严格对齐并补全遮挡。',
+                    title: 'Nano Banana 3 自动拆件（12 层完整 Live2D）',
+                    badge: '推荐 · 并行 4 次',
+                    desc: '并行调用 nano-banana-3-layer-decomposition 一次拆出全身结构（后发/双马尾/身体/前刘海）与 1:1 头部精细五官（纯净脸基/左右眼/眉毛/嘴）+ 闭眼/张嘴差分，自动像素对齐校验。',
                     needsKey: true,
                   },
                   {

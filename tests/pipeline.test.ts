@@ -15,7 +15,9 @@ import {
   mapHttpImageSize, testHttpImageGenConnection,
 } from '../server/codexImageGenHttp.js';
 import { createApp } from '../server/index.js';
-import { type ImageGenProfile, migrateProfilesFromRaw, testImageGenConnectionApi } from '../src/services/api.js';
+import { type ImageGenProfile, migrateProfilesFromRaw, removeBackgroundApi, testImageGenConnectionApi } from '../src/services/api.js';
+import { mapFullLandmarksToRoi, mapRoiLandmarksToFull } from '../src/utils/partRegistration.js';
+import type { AvatarLandmarks } from '../src/types/rig.js';
 import worker, { type WorkerEnv } from '../worker/index.js';
 
 function png(width: number, color: number, transparency?: Buffer) {
@@ -683,20 +685,30 @@ test('Worker defaults to HTTP, rejects CLI before streaming and preserves Step 0
   await Promise.all(pending);
 });
 
-test('v5 loads v4 relay and Google profiles independently, including the active provider', () => {
+test('v5 loads v4 relay and Google profiles independently, including the active provider and layerModel defaults', () => {
   const v4 = {
     activeProvider: 'google',
     relay: { apiKey: 'test-relay', baseUrl: 'https://relay.example/v1', imageModel: 'relay-image', visionModel: 'relay-vision' },
     google: { apiKey: 'test-google', imageModel: 'google-image', visionModel: 'google-vision' },
   };
+  const expectedRelay = { ...v4.relay, layerModel: '' };
   const profiles = migrateProfilesFromRaw({ v4: JSON.stringify(v4) });
-  assert.deepEqual(profiles, { ...v4, imageGen: {
-    mode: 'codex-cli', cliModel: '', http: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'codex-imagegen' },
-  } });
+  assert.deepEqual(profiles, {
+    activeProvider: 'google',
+    relay: expectedRelay,
+    google: v4.google,
+    imageGen: {
+      mode: 'codex-cli', cliModel: '', http: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'codex-imagegen' },
+    },
+  });
+  const vibeshellMigrated = migrateProfilesFromRaw({
+    v4: JSON.stringify({ ...v4, relay: { ...v4.relay, baseUrl: 'https://vibeshell.ai/v1' } }),
+  });
+  assert.equal(vibeshellMigrated.relay.layerModel, 'google/nano-banana-3-layer-decomposition');
   const v5ImageGen = { ...profiles.imageGen, mode: 'http', http: { ...profiles.imageGen.http, apiKey: 'test-imagegen' } };
   assert.deepEqual(migrateProfilesFromRaw({ v5: JSON.stringify({ ...v4, imageGen: v5ImageGen }), v4: JSON.stringify(v4) }).imageGen, v5ImageGen);
   const v3 = migrateProfilesFromRaw({ v3: JSON.stringify({ provider: 'relay', ...v4.relay }) });
-  assert.deepEqual(v3.relay, v4.relay);
+  assert.deepEqual(v3.relay, expectedRelay);
   assert.equal(v3.google.apiKey, '');
   const legacy = migrateProfilesFromRaw({ legacyKey: 'AIza-fake-legacy' });
   assert.equal(legacy.activeProvider, 'google');
@@ -811,4 +823,135 @@ test('buildMultiLayerPsd produces Krita-compatible RGBA PSD with Unicode layer n
   assert.ok(comp);
   assert.deepEqual([comp[0], comp[1], comp[2], comp[3]], [20, 160, 180, 255]);
   assert.deepEqual([comp[p], comp[p + 1], comp[p + 2], comp[p + 3]], [240, 80, 120, 255]);
+});
+
+test('Node and Worker decode removeBackgroundApi cleanly, avoid double cutouts, forward layerModel/headRoi, and cancel SSE safely', async (t) => {
+  const imageHttp = await makeUpstream(t, (_call, res) => sendJson(res, imagePayload()));
+  const nb = await makeUpstream(t, (call, res) => {
+    if (call.path.endsWith('/images/edits') && call.body.toString().includes('layer-decomp-fixture')) {
+      return sendJson(res, { data: Array.from({ length: 6 }, () => imagePayload().data[0]) });
+    }
+    return nanoStub(call, res);
+  });
+
+  // 1) Non-square off-center head ROI roundtrip coordinate integrity
+  const fullLandmarks: AvatarLandmarks = {
+    headPivot: { x: 0.38, y: 0.30 },
+    headCenter: { x: 0.38, y: 0.21 },
+    faceRadius: { rx: 0.09, ry: 0.07 },
+    leftEye: { x: 0.34, y: 0.21, w: 0.04, h: 0.025 },
+    rightEye: { x: 0.42, y: 0.21, w: 0.04, h: 0.025 },
+    mouth: { x: 0.38, y: 0.26, w: 0.035, h: 0.02 },
+    leftBrow: { x: 0.34, y: 0.18, w: 0.04 },
+    rightBrow: { x: 0.42, y: 0.18, w: 0.04 },
+    leftCheek: { x: 0.32, y: 0.24 },
+    rightCheek: { x: 0.44, y: 0.24 },
+    bustCenter: { x: 0.40, y: 0.56, w: 0.24, h: 0.16 },
+    hairRootL: { x: 0.29, y: 0.12 },
+    hairRootR: { x: 0.47, y: 0.12 },
+    bangsRoot: { x: 0.38, y: 0.11 },
+  };
+  const offCenterRoiBox = { x: 0.18, y: 0.05, w: 0.40, h: 0.28 };
+  const roiLocal = mapFullLandmarksToRoi(fullLandmarks, offCenterRoiBox);
+  assert.ok(Math.abs(roiLocal.leftEye.x - 0.4) < 1e-6);
+  assert.ok(Math.abs(roiLocal.leftEye.y - (0.16 / 0.28)) < 1e-6);
+  const mappedBack = mapRoiLandmarksToFull(roiLocal, offCenterRoiBox, fullLandmarks);
+  assert.ok(Math.abs(mappedBack.leftEye.x - fullLandmarks.leftEye.x) < 1e-6);
+  assert.ok(Math.abs(mappedBack.leftEye.y - fullLandmarks.leftEye.y) < 1e-6);
+  assert.ok(Math.abs(mappedBack.mouth.x - fullLandmarks.mouth.x) < 1e-6);
+  assert.ok(Math.abs(mappedBack.mouth.y - fullLandmarks.mouth.y) < 1e-6);
+  assert.deepEqual(mappedBack.bustCenter, fullLandmarks.bustCenter);
+
+  // 2) Node Express server: layerModel exposure, client removeBackgroundApi decoding, zero double-cutout, headRoi partRoiBoxes
+  withEnv(t, {
+    IMAGEGEN_MODE: 'http', IMAGEGEN_BASE_URL: imageHttp.url, IMAGEGEN_API_KEY: 'node-imagegen-key',
+    API_PROVIDER: 'relay', API_BASE_URL: nb.url, RELAY_API_KEY: 'node-nb-key',
+    LAYER_MODEL: 'layer-decomp-fixture', IMAGE_MODEL: 'nano-fixture', VISION_MODEL: 'vision-fixture',
+  });
+  const appUrl = await listen(t, createServer(createApp()));
+  const nodeHealth = await (await fetch(`${appUrl}/api/health`)).json();
+  assert.equal(nodeHealth.layerModel, 'layer-decomp-fixture');
+
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true, value: { getItem: () => null },
+  });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input: string | URL | Request, init?: RequestInit) => {
+    const target = typeof input === 'string' && input.startsWith('/') ? `${appUrl}${input}` : input;
+    return realFetch(target, init);
+  });
+  const bgResult = await removeBackgroundApi({ imageUrl: SOURCE, imageSize: '1K' });
+  assert.equal(bgResult.imageUrl, IMAGE);
+  assert.equal(imageHttp.calls.length, 1);
+
+  // Decompose with removeBgFirst: false + precomputedLandmarks + headRoi must NOT run a second cutout
+  const nodeDecompose = await realFetch(`${appUrl}/api/decompose`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageUrl: bgResult.imageUrl,
+      mode: 'full-parts',
+      removeBgFirst: false,
+      aspectRatio: '3:4',
+      precomputedLandmarks: fullLandmarks,
+      precomputedHasTwinTails: false,
+      headRoi: { imageUrl: IMAGE, box: offCenterRoiBox, landmarks: roiLocal },
+    }),
+  });
+  const nodeEvents = decodeStream(await nodeDecompose.text());
+  assert.equal(imageHttp.calls.length, 1, 'removeBgFirst=false must not re-invoke codex-imagegen');
+  const nodeComplete = nodeEvents.at(-1);
+  assert.equal(nodeComplete.stage, 'complete');
+  assert.ok(nodeComplete.partRoiBoxes && nodeComplete.partRoiBoxes.part_eye_l);
+  assert.deepEqual(nodeComplete.partRoiBoxes.part_eye_l, offCenterRoiBox);
+  assert.ok(nb.calls.some((c) => c.path.endsWith('/images/edits') && c.body.toString().includes('layer-decomp-fixture')));
+
+  // 3) Worker: layerModel header, removeBackgroundApi contract, zero double-cutout, and early stream cancel safety
+  const env: WorkerEnv = {
+    ASSETS: { fetch: async () => new Response('Asset') },
+    IMAGEGEN_BASE_URL: imageHttp.url, IMAGEGEN_API_KEY: 'worker-imagegen-key',
+    API_BASE_URL: nb.url, RELAY_API_KEY: 'worker-nb-key',
+    LAYER_MODEL: 'layer-decomp-fixture', IMAGE_MODEL: 'nano-fixture', VISION_MODEL: 'vision-fixture',
+  };
+  const pending: Promise<unknown>[] = [];
+  const callWorker = (route: string, body?: object, headers?: Record<string, string>) => worker.fetch(new Request(`https://worker.example/api/${route}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  }), env, { waitUntil: (p) => pending.push(p), passThroughOnException() {} });
+
+  const workerHealth = await (await callWorker('health', undefined, { 'x-layer-model': 'custom/layer-slug' })).json();
+  assert.equal(workerHealth.layerModel, 'custom/layer-slug');
+
+  const workerBg = await (await callWorker('remove-background', { imageUrl: SOURCE })).json();
+  assert.equal(workerBg.imageUrl, IMAGE);
+  assert.equal(imageHttp.calls.length, 2);
+
+  // Early stream cancel must clean up keepalive timer and never throw enqueue-after-close
+  const cancelRes = await callWorker('decompose', {
+    imageUrl: workerBg.imageUrl,
+    mode: 'full-parts',
+    removeBgFirst: false,
+    precomputedLandmarks: fullLandmarks,
+    precomputedHasTwinTails: false,
+    headRoi: { imageUrl: IMAGE, box: offCenterRoiBox, landmarks: roiLocal },
+  });
+  await cancelRes.body?.cancel();
+  await Promise.all(pending);
+  assert.equal(imageHttp.calls.length, 2, 'Worker decompose with removeBgFirst=false must not re-invoke codex-imagegen');
+});
+
+test('Nano Banana Interactions v1beta client stays isolated from non-Interactions Gemini client', async () => {
+  const nbSource = await fs.readFile(path.join(process.cwd(), 'server', 'nanoBanana.ts'), 'utf8');
+  assert.ok(!nbSource.includes('generateCharacterWithNanoBanana3'));
+  assert.ok(!nbSource.includes('isolateCharacterBackground'));
+  assert.match(nbSource, /const interactionsAi = createGeminiClient\(cfg, 'v1beta'\);/);
+  assert.match(nbSource, /const ai = createGeminiClient\(cfg\);/);
+  assert.match(nbSource, /interactionsAi\.interactions/);
 });
